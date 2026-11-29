@@ -1,49 +1,32 @@
-use crate::crypto::chacha20_poly1305::TAG_LEN;
-use crate::protocol::ip_packet_protocol::NetPacket;
+use crate::protocol::ip_packet_protocol::{MsgType, NetPacket};
 use std::io;
-use std::sync::Arc;
 
-mod chacha20_poly1305;
-
-use crate::protocol::transmission::{ExtendEnd, ShrinkEnd};
-
+// BRT 的游戏数据只由 Quinn 加密。旧调用边界必须报错，不能明文透传。
 #[derive(Clone)]
-pub(crate) struct PacketCrypto {
-    crypto: Option<Arc<chacha20_poly1305::PacketCrypto>>,
-}
+pub(crate) struct PacketCrypto;
 impl PacketCrypto {
     pub(crate) fn key_sign(s: &str) -> String {
-        chacha20_poly1305::PacketCrypto::key_sign(s)
+        // 仅作中继登记标签，不是数据加密密钥或握手认证。
+        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+        hash.update(b"BRT-ROOM3-REGISTRATION");
+        hash.update(s.as_bytes());
+        hex::encode(&hash.finish().as_ref()[..16])
     }
-
-    pub(crate) fn new_from_str(s: Option<&str>) -> Self {
-        Self {
-            crypto: s
-                .map(chacha20_poly1305::PacketCrypto::new_from_str)
-                .map(Arc::new),
+    pub(crate) fn require_quic<B: AsRef<[u8]>>(pkt: &NetPacket<B>) -> io::Result<()> {
+        if pkt.msg_type()? == MsgType::Quic && !pkt.is_gateway() && !pkt.is_compressed() && !pkt.is_fec() {
+            Ok(())
+        } else {
+            Err(Self::unsupported())
         }
     }
-    pub(crate) fn encrypt_reserve(&self) -> usize {
-        if self.crypto.is_some() { TAG_LEN } else { 0 }
+    fn unsupported() -> io::Error {
+        io::Error::new(io::ErrorKind::Unsupported, "BRT rooms require authenticated QUIC")
     }
-    pub(crate) fn encrypt_in_place<B: AsRef<[u8]> + AsMut<[u8]> + ExtendEnd>(
-        &self,
-        pkt: &mut NetPacket<B>,
-    ) -> io::Result<()> {
-        if let Some(crypto) = self.crypto.as_ref() {
-            pkt.source_buf_mut().extend_end(TAG_LEN);
-            return crypto.encrypt_in_place(pkt);
-        }
-        Ok(())
+    pub(crate) fn encrypt_reserve(&self) -> usize { 0 }
+    pub(crate) fn encrypt_in_place<B>(&self, _pkt: &mut NetPacket<B>) -> io::Result<()> {
+        Err(Self::unsupported())
     }
-    pub(crate) fn decrypt_in_place<B: AsRef<[u8]> + AsMut<[u8]> + ShrinkEnd>(
-        &self,
-        pkt: &mut NetPacket<B>,
-    ) -> io::Result<()> {
-        if let Some(crypto) = self.crypto.as_ref() {
-            let _ = crypto.decrypt_in_place(pkt)?;
-            pkt.source_buf_mut().shrink_end(TAG_LEN);
-        }
-        Ok(())
+    pub(crate) fn decrypt_in_place<B>(&self, _pkt: &mut NetPacket<B>) -> io::Result<()> {
+        Err(Self::unsupported())
     }
 }

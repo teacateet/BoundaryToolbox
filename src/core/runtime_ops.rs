@@ -531,6 +531,7 @@ fn ensure_steam_game_idle() -> Result<()> {
 
 fn game_client_command(win64: &Path, game: &Path, mode: LaunchMode) -> Command {
     let mut command = Command::new(game);
+    command.env_remove("BRT_PVE_EXPERIMENTAL_MODE");
     local_pve::spawn_room::clear(&mut command);
     command.current_dir(win64).arg(format!("-LogicServerURL={LOCAL_LOGIC_SERVER_URL}"));
     if matches!(mode, LaunchMode::Pve) {

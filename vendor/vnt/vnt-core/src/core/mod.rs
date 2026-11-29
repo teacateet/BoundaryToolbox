@@ -1,21 +1,17 @@
 use crate::api::VntApi;
 use crate::compression::PacketCompression;
 use crate::context::config::Config;
-use crate::context::{AppState, NetworkAddr, NetworkRoute};
+use crate::context::{AppState, NetworkAddr};
 use crate::crypto::PacketCrypto;
 use crate::enhanced_tunnel::enhanced_ipv4_tunnel;
 use crate::enhanced_tunnel::inbound::EnhancedInbound;
 use crate::enhanced_tunnel::outbound::EnhancedOutbound;
-use crate::fec::{FecDecoder, FecEncoder};
 use crate::nat::internal_nat::{InternalNatInbound, PortMappingManager};
-use crate::nat::{AllowSubnetExternalRoute, SubnetExternalRoute};
+use crate::nat::AllowSubnetExternalRoute;
 use crate::protocol::control_message::ErrorResponseMsg;
 use crate::tun::enhanced_tun::EnhancedTunInbound;
 use crate::tun::{DeviceConfig, DeviceIOManager, TunDataInbound, TunReceiver, tun_channel};
 use crate::tunnel_core::outbound::{BasicOutbound, HybridOutbound};
-use crate::tunnel_core::p2p::inbound::{P2pInboundConfig, P2pInboundHandler};
-use crate::tunnel_core::p2p::transport::punch::NatPuncher;
-use crate::tunnel_core::p2p::transport::task::init_tunnel;
 use crate::tunnel_core::server::connection_manager::{
     InboundHandlerConfig, ServerTurnManager, coordinated_registration, create_server_tunnel,
 };
@@ -30,12 +26,8 @@ pub const DEFAULT_MTU: u16 = 1380;
 /// Context for deferred registration
 struct RegistrationContext {
     server_managers: Vec<ServerTurnManager>,
-    subnet_external_route: SubnetExternalRoute,
-    puncher: NatPuncher,
-    packet_crypto: PacketCrypto,
     packet_compression: PacketCompression,
     enhanced_inbound: EnhancedInbound,
-    fec_decoder: FecDecoder,
 }
 
 pub struct NetworkManager {
@@ -61,48 +53,21 @@ impl NetworkManager {
         let app_state = AppState::default();
         config.check()?;
         let mtu = config.mtu.unwrap_or(DEFAULT_MTU);
-        let packet_crypto = PacketCrypto::new_from_str(config.password.as_deref());
+        let packet_crypto = PacketCrypto;
         let packet_compression = PacketCompression::new(config.compress);
         let (server_manager_list, tunnel_to_server, server_rpc) =
             create_server_tunnel(app_state.clone(), &config, packet_crypto.clone());
         let device_io_manager = DeviceIOManager::new(task_group.clone());
         let allow_subnet = AllowSubnetExternalRoute::new(config.output.clone());
 
-        let (puncher, p2p_socket, p2p_task) = if !config.no_punch {
-            let (puncher, p2p_socket_manager, p2p_task) = init_tunnel(
-                task_group.clone(),
-                app_state.clone(),
-                tunnel_to_server.clone(),
-                packet_crypto.clone(),
-                config.tunnel_port,
-            )
-            .await?;
-
-            (Some(puncher), Some(p2p_socket_manager), Some(p2p_task))
-        } else {
-            (None, None, None)
-        };
-        let puncher = NatPuncher::new(
-            app_state.network.clone(),
-            app_state.punch_backoff.clone(),
-            puncher,
-            packet_crypto.clone(),
-        );
         let subnet_external_route = app_state.subnet_route.clone();
         subnet_external_route.set_route_table(config.input.clone());
 
-        let fec_decoder = FecDecoder::new();
         let basic_outbound = BasicOutbound::new(
             tunnel_to_server.clone(),
-            p2p_socket.clone(),
+            None,
             packet_crypto.clone(),
         );
-        let fec_encoder = if config.fec {
-            Some(FecEncoder::new(&task_group, basic_outbound.clone()))
-        } else {
-            None
-        };
-
         let hybrid_outbound = HybridOutbound::new(
             app_state.network.clone(),
             app_state.server_info_collection.clone(),
@@ -110,7 +75,7 @@ impl NetworkManager {
             basic_outbound,
             packet_compression.clone(),
             subnet_external_route.clone(),
-            fec_encoder,
+            None,
         );
         let port_mapping_manager = PortMappingManager::new(
             config.no_tun,
@@ -164,30 +129,10 @@ impl NetworkManager {
         )
         .await?;
 
-        if let Some(p2p_task) = p2p_task {
-            let handler = P2pInboundHandler::new(P2pInboundConfig {
-                network_route: NetworkRoute::new(
-                    app_state.network.clone(),
-                    subnet_external_route.clone(),
-                ),
-                route_table: app_state.route_table.clone(),
-                packet_loss_stats: app_state.packet_loss_stats.clone(),
-                packet_crypto: packet_crypto.clone(),
-                packet_compression: packet_compression.clone(),
-                enhanced_inbound: enhanced_inbound.clone(),
-                fec_decoder: fec_decoder.clone(),
-            });
-            p2p_task.start(handler);
-        }
-
         let registration_context = Box::new(RegistrationContext {
             server_managers: server_manager_list,
-            subnet_external_route,
-            puncher,
-            packet_crypto,
             packet_compression,
             enhanced_inbound,
-            fec_decoder,
         });
 
         app_state.set_config(config.clone());
@@ -263,19 +208,9 @@ impl NetworkManager {
         // Start data handling tasks for all servers
         for turn_manager in ctx.server_managers {
             let handler_config = Box::new(InboundHandlerConfig {
-                network_route: NetworkRoute::new(
-                    self.app_state.network.clone(),
-                    ctx.subnet_external_route.clone(),
-                ),
                 server_info: self.app_state.server_info_collection.clone(),
-                nat_info: self.app_state.nat_info.clone(),
-                peer_map: self.app_state.peer_map.clone(),
-                punch_backoff: self.app_state.punch_backoff.clone(),
-                puncher: ctx.puncher.clone(),
-                packet_crypto: ctx.packet_crypto.clone(),
                 packet_compression: ctx.packet_compression.clone(),
                 enhanced_inbound: ctx.enhanced_inbound.clone(),
-                fec_decoder: ctx.fec_decoder.clone(),
             });
             turn_manager.data_handle_task_connected(&self.task_group, handler_config, network_addr);
         }

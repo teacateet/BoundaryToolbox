@@ -434,16 +434,22 @@ async fn run_vnt(
     Ok(())
 }
 
+// 指纹是管理员指定的信任约束；配置有误时绝不能退回另一种信任策略。
+fn relay_cert_mode(relays: &[String], pinned_relay: Option<&str>, pin: Option<&str>) -> Result<CertValidationMode> {
+    let Some(pin) = pin else { return Ok(CertValidationMode::Standard); };
+    let name = pinned_relay.context("中继证书指纹必须绑定指定服务地址")?;
+    anyhow::ensure!(relays.len() == 1 && relays[0] == name, "当前中继与配置的证书指纹地址不一致，已拒绝连接");
+    format!("finger:{pin}").parse().map_err(anyhow::Error::msg)
+}
+
 /// 将 UI 选项转换为 VNT 核心需要的配置。
 fn build_config(options: &VntLaunchOptions, device_id: String) -> Result<Config> {
     anyhow::ensure!(options.no_tun && !options.password.trim().is_empty(),"BRT 需要房间密码并仅允许游戏端口模式");
+    anyhow::ensure!(options.identity.is_some(), "缺少房主身份证明，请在「房间」创建好友房或粘贴带指纹的邀请");
     let relay=split_servers(&options.server_text);
     anyhow::ensure!(relay.iter().all(|s|!s.to_ascii_lowercase().starts_with("dynamic://")),"房间中继需要固定的已验证服务名");
-    let cert_mode=match (std::env::var("BRT_ROOM_RELAY"),std::env::var("BRT_ROOM_RELAY_SHA256")) {
-        (Ok(name),Ok(pin)) if relay.as_slice()==[name.as_str()]=>format!("finger:{pin}").parse().map_err(anyhow::Error::msg)?,
-        (_,Ok(_)) if std::env::var_os("BRT_ROOM_RELAY").is_none()=>bail!("中继证书指纹必须绑定指定服务地址"),
-        _=>CertValidationMode::Standard,
-    };
+    let read_env = |key| std::env::var_os(key).map(|v| v.into_string().map_err(|_| anyhow!("中继配置 {key} 不是有效文本"))).transpose();
+    let cert_mode = relay_cert_mode(&relay, read_env("BRT_ROOM_RELAY")?.as_deref(), read_env("BRT_ROOM_RELAY_SHA256")?.as_deref())?;
     let server_addr = split_servers(&options.server_text)
         .into_iter()
         .map(|server| {
@@ -472,7 +478,7 @@ fn build_config(options: &VntLaunchOptions, device_id: String) -> Result<Config>
         password,
         room_identity: options.identity.clone(),
         cert_mode,
-        no_punch: options.no_punch,
+        no_punch: true, // 房间不得开启依赖旧分组算法的打洞路径。
         compress: options.compress,
         rtx: options.rtx,
         no_tun: options.no_tun,
@@ -885,7 +891,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         for _ in 0..2 {
             let options = VntLaunchOptions {
-                identity:None,
+                identity:Some(vnt_ipc::tls::RoomIdentity::Host(vnt_ipc::tls::HostIdentity::generate()?)),
                 server_text: format!("tcp://{}", listener.local_addr()?), username: "qa".into(),
                 network_code: "brt-local-qa".into(), password: "local-test-only".into(), no_tun: true,
                 port_mapping_host: None, shared_game_port: None, compress: false, rtx: false, no_punch: true,
@@ -917,7 +923,7 @@ mod tests {
     fn vnt_room_session_route_matches_core_config_without_starting_vnt() -> Result<()> {
         let host: SocketAddrV4 = "10.26.0.8:18777".parse()?;
         let mut options = VntLaunchOptions {
-            identity:None,
+            identity:Some(vnt_ipc::tls::RoomIdentity::Guest([0xA1; 32])),
             server_text: "tcp://127.0.0.1:11010".into(),
             username: "guest".into(),
             network_code: "test-room".into(),
@@ -933,6 +939,13 @@ mod tests {
         let config = build_config(&options, "test-device".into())?;
         config.check()?;
         assert!(config.no_tun && !config.allow_port_mapping && config.no_nat && config.game_udp_port.is_none());
+        assert!(config.no_punch);
+        let mut rejected = config.clone();
+        rejected.no_punch = false;
+        assert!(rejected.check().is_err());
+        rejected.no_punch = true;
+        rejected.room_identity = None;
+        assert!(rejected.check().is_err());
         let [mapping] = config.port_mapping.as_slice() else {
             panic!("expected one UDP game mapping");
         };

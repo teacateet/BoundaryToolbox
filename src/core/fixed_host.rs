@@ -48,7 +48,7 @@ struct Owner {
 }
 
 pub(crate) fn valid_room_port(port: u16) -> bool {
-    port >= 1024 && ![6969, 8000, 9000, 9001].contains(&port)
+    vnt_ipc::context::config::valid_game_udp_port(port)
 }
 
 fn room_path(target: &Path, port: u16) -> Result<PathBuf> {

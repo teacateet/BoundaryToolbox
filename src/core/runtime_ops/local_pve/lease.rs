@@ -149,6 +149,7 @@ impl Selection {
         self.difficulty.as_deref().unwrap_or("normal")
     }
     fn class(&self) -> Result<String> {
+        if let Some((_,rule))=local_pve::bot_rule(self.difficulty()) { return local_pve::bot_class(rule,self.map()); }
         let diff = match self.difficulty() {
             "easy" => "Easy",
             "normal" => "Normal",

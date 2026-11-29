@@ -169,13 +169,14 @@ test('a local lease keeps the original row first and preserves community entries
   assert.equal(JSON.stringify(base), before);
 });
 
-test('next-match cards are local, idempotent and restricted to seven retail assignments', () => {
+test('local exact experimental cards expand the catalog without changing the retail random pool', () => {
   const base = {PVE:[], PVP:[{Name:'QuickPlay'}]};
   const lease = {v:1, runId:'local', autoPool:true, nextMatch:1, mode:'pve', offline:true,
     expiresAt:Date.now()+12000, controlIpc:{v:1,port:31611,nonce:'0'.repeat(64)}};
   const catalog = withPvePlaylists(base, table, () => lease);
   assert.deepEqual(withPvePlaylists(catalog, table, () => lease), catalog);
-  assert.equal(catalog.PVE.length, 13);
+  assert.equal(catalog.PVE.length, 43);
+  assert.ok(catalog.PVE.every(row => !row.Name.startsWith('BRT_NEXT_Trial_')));
   assert.equal(catalog.PVP, base.PVP);
   // 检查玩家所选难度与原版图片行对应，随机难度不借用某一档的头盔。
   for (const row of catalog.PVE) {
@@ -187,6 +188,22 @@ test('next-match cards are local, idempotent and restricted to seven retail assi
   const all = require('./native-menu.cjs').nextCards(table)[0];
   assert.equal(all.id, 'BRT_NEXT_Any');
   assert.equal(new Set(all.pairs.map(p => p.mode + '/' + p.map)).size, 7);
+  const extra = require('./native-menu.cjs').nextCards(table).filter(c => c.experimental && !c.laboratory);
+  assert.equal(extra.length, 7);
+  for (const card of extra) {
+    assert.equal(card.pairs.length, 1);
+    const [p] = card.pairs, plan = pvePlan(table,p.mode,p.map,true);
+    assert.ok(!all.pairs.some(q => q.mode===p.mode && q.map===p.map));
+    assert.ok([...localWorlds].some(w => w.startsWith(plan.world.slice(0,plan.world.lastIndexOf('/')+1))
+      && w.toLowerCase().endsWith('_mode_'+p.mode.toLowerCase())));
+  }
+  assert.throws(() => pvePlan(table,'HARD BOT','DataCenter',true), /outside/);
+  const labcards=require('./native-menu.cjs').nextCards(table).filter(c=>c.laboratory);
+  const src=table.find(x=>x.Name==='DT_GameModeDefinition').Rows;
+  const expected=Object.entries(src).filter(([id])=>!id.startsWith('Rush_PVE_')&&id!=='QuickPlay')
+    .flatMap(([id,row])=>row.MapsForMatch.map(m=>id+'/'+(m.RowName==='warehouse'?'Warehouse':m.RowName)));
+  const labs=labcards.map(c=>c.pairs[0].mode+'/'+c.pairs[0].map);
+  assert.deepEqual(labs.sort(), [...expected,'CapturePvE/CircularX'].sort());
   for (const delta of [{nextMatch:0}, {offline:false}, {mode:'pvp'}, {expiresAt:0}, {controlIpc:{v:1,port:8000}}])
     assert.ok(!withPvePlaylists(base,table,() => ({...lease, ...delta})).PVE.some(r => r.Name.startsWith('BRT_NEXT_')));
 });
@@ -221,6 +238,7 @@ function stage(dir, patched, matcherPort) {
   fs.writeFileSync(index, bytes.toString('utf8').replace(/\r\n/g, '\n'));
   if (patched) {
     fs.copyFileSync(path.join(__dirname, 'native-menu.cjs'), path.join(dir, 'native-menu.cjs'));
+    fs.copyFileSync(path.join(__dirname, 'bot-mode-catalog.json'), path.join(dir, 'bot-mode-catalog.json'));
     const git = (...args) => execFileSync('git', ['apply', ...args, path.join(__dirname, 'playlist.patch')],
       { cwd: dir, env: { ...process.env, GIT_CEILING_DIRECTORIES: __dirname }, windowsHide: true });
     git('--check');

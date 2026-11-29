@@ -34,7 +34,7 @@ pub(super) struct FriendSession {
 fn network_options(room: Uuid, side: Side) -> VntLaunchOptions {
     use sha2::{Digest, Sha256};
     // 邀请持有者可进房，仅向中转登记派生的房号。已有的手动组网密码不会被复制。
-    let fingerprint = format!("{:x}", Sha256::digest(room.as_bytes()));
+    let fingerprint = format!("{:x}", Sha256::new().chain_update(b"BRT-ROOM3-RELAY").chain_update(room.as_bytes()).finalize());
     VntLaunchOptions {
         identity: None,
         server_text: std::env::var("BRT_ROOM_RELAY").unwrap_or_else(|_| FRIEND_SERVER.into()),
@@ -53,7 +53,7 @@ fn network_options(room: Uuid, side: Side) -> VntLaunchOptions {
         },
         compress: false,
         rtx: false,
-        no_punch: false,
+        no_punch: true,
     }
 }
 
@@ -103,17 +103,30 @@ impl FriendSession {
 }
 
 impl AppController {
+    pub(super) fn grant_friend_game(&mut self) -> anyhow::Result<()> {
+        let (target, port) = self.active_fixed_room.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("房间已关闭"))?;
+        let session = self.friend_room.as_mut()
+            .filter(|room| room.side == Side::Host(*port) && room.host_ip.is_some())
+            .ok_or_else(|| anyhow::anyhow!("房主连接已改变"))?;
+        session.transport.share_owned_room(target.clone(), *port)
+    }
+
     fn friend_notice(&self, zh: &'static str, en: &'static str, ja: &'static str) {
         self.ui.set_friend_room_notice(self.tr(zh, en, ja).into());
     }
 
-    fn close_friend_connection(&mut self) {
+    pub(super) fn close_friend_transport(&mut self) {
         if let Some(room)=&self.friend_room {room.transport.unshare_room();}
-        self.clear_public_listing();
         self.ui.set_friend_online_nodes(-1);
         self.friend_room = None;
         self.ui.set_friend_room_working(false);
         self.ui.set_friend_room_connected(false);
+    }
+
+    fn close_friend_connection(&mut self) {
+        self.clear_public_listing();
+        self.close_friend_transport();
     }
 
     pub(super) fn disconnect_friend_room(&mut self) {
@@ -168,16 +181,10 @@ impl AppController {
             _=>{self.friend_error("邀请缺少房主证书指纹");return;}
         };
         options.identity=Some(identity);
-        // 生产品只在下方重新核对已经开好的房间后才授予端口。
+        // 建立组网不授予转发；交付邀请或 Steam 确认公开时重新核对专服。
         options.shared_game_port = None;
         match VntSession::start(options, sink) {
-            Ok(mut transport) => {
-                if let Side::Host(port) = side {
-                    let guard = self.active_fixed_room.as_ref().filter(|(_, p)| *p == port)
-                        .ok_or_else(|| anyhow::anyhow!("房间已关闭"))
-                        .and_then(|(target, _)| transport.share_owned_room(target.clone(), port));
-                    if let Err(e) = guard { self.friend_error(&e.to_string()); return; }
-                }
+            Ok(transport) => {
                 self.friend_room = Some(FriendSession {
                     pin,
                     attempt,
@@ -293,11 +300,17 @@ impl AppController {
     }
 
     fn finish_friend_share(&mut self, invite: friend_invite::Invite) {
+        if self.public_rooms.awaiting_confirmation() { return; }
         if self.public_rooms.preparing {
             self.start_public_listing(invite);
             return;
         }
+        if let Err(e) = self.grant_friend_game() {
+            self.friend_error(&e.to_string());
+            return;
+        }
         if let Err(e) = servers::copy_text_to_clipboard(self.ui.window(), &invite.to_string()) {
+            self.close_friend_connection();
             self.friend_notice(
                 "剪贴板正在使用，请再点一次「复制好友邀请」。",
                 "Clipboard is busy. Click Copy friend invite again.",
@@ -352,6 +365,12 @@ impl AppController {
         match event {
             VntEvent::Snapshot(s) => {
                 let previous_host_ip = r.host_ip;
+                // 已交付房主地址变化或连接失效时必须关闭旧会话，即使 UI 正忙。
+                if matches!(r.side, Side::Host(_)) && previous_host_ip.is_some()
+                    && (!s.running || s.busy || vnt_controller::room::own_ip(&s.virtual_ip) != previous_host_ip) {
+                    self.disconnect_friend_room();
+                    return;
+                }
                 self.ui.set_friend_online_nodes(online_nodes(&s).unwrap_or(-1));
                 if self.ui.get_busy() {
                     return;
@@ -535,6 +554,27 @@ mod tests {
         assert_eq!(ui.get_vnt_network_code().as_str(), "private-existing-code");
         assert_eq!(ui.get_vnt_password().as_str(), "private-existing-password");
         assert_eq!(ui.get_vnt_server_text().as_str(), "127.0.0.1:32100");
+        // Steam 目录启动前房间已关闭：不能残留可用的房主会话或公开状态。
+        app.friend_room = Some(session(key, Side::Host(18777)));
+        app.public_rooms.preparing = true;
+        app.start_public_listing(friend_invite::Invite::Friend { room: key, peer, pin: [17; 32] });
+        assert!(app.friend_room.is_none());
+        assert!(!app.public_rooms.preparing && !app.public_rooms.advertising());
+        // 取消公开不能保留可供下一次私人分享复用的旧凭据。
+        app.friend_room = Some(session(key, Side::Host(18777)));
+        app.public_rooms.preparing = true;
+        app.clear_public_listing();
+        assert!(app.friend_room.is_none());
+        app.friend_event(old, VntEvent::Snapshot(snapshot("10.193.43.8", &[])));
+        assert!(app.friend_room.is_none());
+        // UI 正忙时也要处理已交付房间的地址失效。
+        let mut host_session = session(key, Side::Host(18777));
+        host_session.host_ip = Some(*peer.ip());
+        let host_attempt = host_session.attempt;
+        app.friend_room = Some(host_session);
+        ui.set_busy(true);
+        app.friend_event(host_attempt, VntEvent::Snapshot(vnt_platform::idle_snapshot()));
+        assert!(app.friend_room.is_none());
         Ok(())
     }
 

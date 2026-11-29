@@ -1,6 +1,8 @@
 #pragma once
 #include "SparrowReticle.hpp"
 #include "UiJournal.hpp"
+#include "DeathMenu.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <optional>
@@ -13,6 +15,24 @@ using Hud = UUMG_HelmetHUD_MiniMap_C;
 using Dot = UUMG_MinimapNode_C;
 using Info = FPBMiniMapIconInfo;
 using Clock = std::chrono::steady_clock;
+
+inline BrtDeathMenu::Room extraRoom;
+
+inline void NoteLocalTravel(UWorld* world, UPBLocalPlayer* local, std::string_view target)
+{
+    if (!world) return;
+    const bool requested = UKismetSystemLibrary::ParseParam(UKismetSystemLibrary::GetCommandLine(), FString(L"BrtLocalPveUi"));
+    extraRoom.Travel(requested,target,world,world->OwningGameInstance,local,Clock::now());
+}
+
+inline bool ExtraBotMode(std::string_view name)
+{
+    return name == "PBGameMode_Capture_PVE_BP_C" || name == "PBGameMode_Capture_BP_C" ||
+        name == "PBGameMode_Rush_BP_C" || name == "PBGameMode_Purge_BP_C" ||
+        name == "PBGameMode_CapFlag_BP_C" || name == "PBGameMode_Conquest_BP_C" ||
+        name == "PBGameMode_NavalBoardingRush_BP_C" || name == "BP_PBGameMode_GoldenGunRush_C" ||
+        name == "BP_PBGameMode_Hardcore_C";
+}
 
 inline bool VisibleIndicator(UPBIndicator* head, UPBMarkableComponent* key, APlayerController* viewer)
 {
@@ -42,6 +62,20 @@ inline const Info* Lookup(const TMap<UPBMarkableComponent*,Info>& source, UPBMar
     return nullptr;
 }
 
+inline bool CurrentLocalRoom(APBCharacter* owner, AGameStateBase* state)
+{
+    auto* world = UWorld::GetWorld();
+    if (!world || world->GameState != state) return false;
+    auto* server = world->NetDriver ? world->NetDriver->ServerConnection : nullptr;
+    auto* pc = owner->GetController();
+    if (!server || !pc || !pc->IsA(APBPlayerController::StaticClass()) ||
+        (server->PlayerController != pc && server->OwningActor != pc)) return false;
+    auto* local = static_cast<APBPlayerController*>(pc)->Player;
+    if (!extraRoom.Check(world,world->OwningGameInstance,local,server,Clock::now())) return false;
+    if (!extraRoom.playWorld) extraRoom.Bind(world,server,state->GameModeClass.Get());
+    return extraRoom.modeClass == state->GameModeClass.Get();
+}
+
 inline bool InScope(APBCharacter* owner)
 {
     static const bool requested = UKismetSystemLibrary::ParseParam(UKismetSystemLibrary::GetCommandLine(), FString(L"BrtLocalPveUi"));
@@ -49,8 +83,21 @@ inline bool InScope(APBCharacter* owner)
     auto* state = UGameplayStatics::GetGameState(owner);
     if (!UKismetSystemLibrary::IsValid(state) || !state->IsA(APBGameState::StaticClass()) || !state->GameModeClass.Get()) return false;
     const auto name = state->GameModeClass->GetName();
-    return name == "BP_PBGameMode_Rush_PVE_Easy_C" || name == "BP_PBGameMode_Rush_PVE_Normal_C" ||
-           name == "BP_PBGameMode_Rush_PVE_Hard_C";
+    if (name == "BP_PBGameMode_Rush_PVE_Easy_C" || name == "BP_PBGameMode_Rush_PVE_Normal_C" ||
+        name == "BP_PBGameMode_Rush_PVE_Hard_C") return true;
+    return ExtraBotMode(name) && CurrentLocalRoom(owner,state);
+}
+
+inline bool MissingSignalFallback(APBCharacter* actor)
+{
+    if (!extraRoom.origin || !actor) return false;
+    auto* pc = actor->GetController();
+    if (!pc || !pc->IsLocalPlayerController() || pc->K2_GetPawn() != actor) return false;
+    // 零售地图目录中 Warehouse 是唯一缺正常雷达信号体积的地图。
+    // 有原版信号区的地图继续保留自己的边界与失联行为。
+    if (UGameplayStatics::GetCurrentLevelName(actor,true).ToString() != "Warehouse") return false;
+    return InScope(actor) && CurrentLocalRoom(actor,UGameplayStatics::GetGameState(actor)) &&
+        actor->IsAlive() && !actor->IsInKilledStatus();
 }
 
 inline bool InRange(Hud* hud, const FVector& at, const FVector& observer, APBCharacter* actor)
@@ -65,43 +112,68 @@ inline bool InRange(Hud* hud, const FVector& at, const FVector& observer, APBCha
 
 struct RadarPlane { FVector origin, up; };
 
-inline std::optional<Info> Project(Hud* hud, Info info, const FVector& at, const RadarPlane& plane, APBCharacter* actor)
+inline std::optional<Info> Project(Hud* hud, Info info, const FVector& at, const RadarPlane& plane, APBCharacter* actor, bool edge = false)
 {
     // 原版 UpdateNode 把 Size.Y 传给 Set Node Zheight，单位为世界单位。
     // 画布位置仍由原版投影决定；高度使用本人的上方向，翻滚后不能继续使用世界 Z。
     const float height = (at.X-plane.origin.X)*plane.up.X + (at.Y-plane.origin.Y)*plane.up.Y +
                          (at.Z-plane.origin.Z)*plane.up.Z;
     if (!std::isfinite(height)) return {};
-    info.Size.Y = height;
+    auto projected = at;
+    const float range = hud->MiniMapWorldHalfRange;
+    if (edge) {
+        const FVector delta{at.X-plane.origin.X,at.Y-plane.origin.Y,at.Z-plane.origin.Z};
+        const float length = std::sqrt(delta.X*delta.X+delta.Y*delta.Y+delta.Z*delta.Z);
+        if (!(std::isfinite(length) && std::isfinite(range) && range > 0)) return {};
+        if (length > range) {
+            const float scale = 0.92f * range / length;
+            projected = {plane.origin.X+delta.X*scale,plane.origin.Y+delta.Y*scale,plane.origin.Z+delta.Z*scale};
+        }
+    }
+    info.Size.Y = edge ? (std::clamp)(height,-range,range) : height;
     info.WorldLocation = at;
-    info.position = hud->Get2DPositionByLocation(at);
+    info.position = hud->Get2DPositionByLocation(projected);
     const auto u = hud->IconPositionUVClamp_U, v = hud->IconPositionUVClamp_V;
-    if (!(info.position.X >= u.X && info.position.X <= u.Y && info.position.Y >= v.X && info.position.Y <= v.Y)) {
+    const auto contained = [&](FVector2D uv) {
+        return uv.X >= u.X && uv.X <= u.Y && uv.Y >= v.X && uv.Y <= v.Y;
+    };
+    if (edge && !contained(info.position) && std::isfinite(info.position.X) && std::isfinite(info.position.Y)) {
+        const auto center = hud->Get2DPositionByLocation(plane.origin);
+        if (contained(center)) {
+            const float dx = info.position.X-center.X, dy = info.position.Y-center.Y;
+            const auto ratio = [](float value, float origin, FVector2D limits) {
+                return value > 0 ? (limits.Y-origin)/value : value < 0 ? (limits.X-origin)/value : 1.f;
+            };
+            const float scale = 0.96f * (std::min)({1.f,ratio(dx,center.X,u),ratio(dy,center.Y,v)});
+            info.position = {center.X+dx*scale,center.Y+dy*scale};
+        }
+    }
+    if (!contained(info.position)) {
         BrtUiJournal::Note(actor,BrtUiJournal::Stage::ProjectionRejected); return {};
     }
     return info;
 }
 
-inline std::optional<Info> CaptureAt(Hud* hud, const FVector& at, EPBCamp camp, UPBMarkableComponent* key, const RadarPlane& plane, APBCharacter* actor)
+inline std::optional<Info> CaptureAt(Hud* hud, const FVector& at, EPBCamp camp, UPBMarkableComponent* key, const RadarPlane& plane, APBCharacter* actor, bool edge = false)
 {
     using BrtUiJournal::Stage;
-    if (!InRange(hud,at,plane.origin,actor)) return {};
+    if (!edge && !InRange(hud,at,plane.origin,actor)) return {};
     Info info{};
     const auto* cached = Lookup(hud->MapNodeInfo,key);
     if (!cached) cached = Lookup(hud->LastCaptureInfoNodeMap,key);
     if (cached) {
-        if (cached->bIsLocal || cached->Camp != EPBCamp::Enemy || cached->MarkableType != EPBMarkableType::Character) {
+        if (cached->bIsLocal) {
             BrtUiJournal::Note(actor,Stage::StyleRejected); return {};
         }
-        info = *cached;
+        if (cached->Camp == camp && cached->MarkableType == EPBMarkableType::Character) info = *cached;
     }
-    // 只对 OnScreen 已核实的本方可见标记补点。缓存用于保留图标样式，不决定本帧位置或标记状态。
+    // 缓存用于保留图标样式，不决定本帧位置或标记状态。
     if (!UKismetSystemLibrary::IsValid(info.Texture)) info.Texture = key->MiniMapTexture;
     if (!UKismetSystemLibrary::IsValid(info.Texture)) { BrtUiJournal::Note(actor,Stage::StyleRejected); return {}; }
     info.Camp = camp;
     info.MarkableType = key->MarkableType;
-    info.bMarked = true;
-    return Project(hud,info,at,plane,actor);
+    info.bMarked = camp == EPBCamp::Enemy;
+    return Project(hud,info,at,plane,actor,edge);
 }
 
 inline std::optional<Info> SupplyIcon(Hud* hud, UPBMarkableComponent* key, const RadarPlane& plane, APBCharacter* actor)
@@ -127,18 +199,19 @@ inline std::optional<Info> SupplyIcon(Hud* hud, UPBMarkableComponent* key, const
     return Project(hud,info,at,plane,actor);
 }
 
-inline std::optional<Info> Capture(Hud* hud, const UPBIndicator* head, UPBMarkableComponent* key, const RadarPlane& plane, APBCharacter* actor)
+inline APBCharacter* LivingContact(APBCharacter* actor, AActor* target, EPBCamp camp)
 {
-    return CaptureAt(hud, head->WorldLocation, head->Camp, key, plane, actor);
+    if (!UKismetSystemLibrary::IsValid(target) || target == actor || !target->IsA(APBCharacter::StaticClass())) return nullptr;
+    auto* pawn = static_cast<APBCharacter*>(target);
+    if (actor->TeamID < 0 || actor->TeamID > 1 || pawn->TeamID < 0 || pawn->TeamID > 1 ||
+        (pawn->TeamID == actor->TeamID) != (camp == EPBCamp::Friend) ||
+        !pawn->IsAlive() || pawn->IsInKilledStatus()) return nullptr;
+    return pawn;
 }
 
 inline APBCharacter* LivingEnemy(APBCharacter* actor, AActor* target)
 {
-    if (!UKismetSystemLibrary::IsValid(target) || target == actor || !target->IsA(APBCharacter::StaticClass())) return nullptr;
-    auto* enemy = static_cast<APBCharacter*>(target);
-    if (actor->TeamID < 0 || actor->TeamID > 1 || enemy->TeamID < 0 || enemy->TeamID > 1 ||
-        enemy->TeamID == actor->TeamID || !enemy->IsAlive() || enemy->IsInKilledStatus()) return nullptr;
-    return enemy;
+    return LivingContact(actor,target,EPBCamp::Enemy);
 }
 
 inline bool Covered(Hud* hud, APlayerController* viewer, const Info& info)
@@ -158,7 +231,8 @@ inline bool Covered(Hud* hud, APlayerController* viewer, const Info& info)
             if (std::abs(stock.WorldLocation.X-info.WorldLocation.X) <= 1.f &&
                 std::abs(stock.WorldLocation.Y-info.WorldLocation.Y) <= 1.f &&
                 std::abs(stock.WorldLocation.Z-info.WorldLocation.Z) <= 1.f) return true;
-        } else if (stock.bMarked && stock.Camp == info.Camp && std::abs(stock.position.X - info.position.X) < 0.001f &&
+        } else if ((stock.bMarked || info.Camp == EPBCamp::Friend) &&
+                   stock.Camp == info.Camp && std::abs(stock.position.X - info.position.X) < 0.001f &&
                    std::abs(stock.position.Y - info.position.Y) < 0.001f &&
                    std::abs(stock.WorldLocation.X-info.WorldLocation.X) <= 32.f &&
                    std::abs(stock.WorldLocation.Y-info.WorldLocation.Y) <= 32.f &&
@@ -252,6 +326,22 @@ struct View {
                 if (auto info = SupplyIcon(hud,key,plane,actor)) Draw(hud,pc,key,*info,actor);
             };
             for (auto* key : marks->LocalMarkedArray) supply(key);
+            const auto ally = [&](AActor* target) {
+                auto* teammate = LivingContact(actor,target,EPBCamp::Friend);
+                auto* key = teammate ? teammate->MarkableComponent : nullptr;
+                if (!UKismetSystemLibrary::IsValid(key) || key->GetOwner() != teammate ||
+                    key->MarkableType != EPBMarkableType::Character) return;
+                if (auto info = CaptureAt(hud,teammate->K2_GetActorLocation(),EPBCamp::Friend,key,plane,actor,true))
+                    if (Draw(hud,pc,key,*info,actor)) BrtUiJournal::Note(actor,BrtUiJournal::Stage::TeammateDot);
+            };
+            auto* game = UGameplayStatics::GetGameState(actor);
+            if (UKismetSystemLibrary::IsValid(game) && game->PlayerArray.Num() <= 64)
+                for (auto* state : game->PlayerArray)
+                    if (UKismetSystemLibrary::IsValid(state)) ally(state->PawnPrivate);
+            // AI 的 PawnPrivate 不一定先复制；原版注册表中的当前角色组件可补齐。
+            for (auto* key : marks->DynamicMarkableArray)
+                if (UKismetSystemLibrary::IsValid(key) && key->MarkableType == EPBMarkableType::Character)
+                    ally(key->GetOwner());
             const auto visit = [&](const auto& shown) {
                 for (const auto& item : shown) {
                     auto* target = item.Key();
@@ -261,8 +351,12 @@ struct View {
                         continue;
                     }
                     if (!OnScreen(head,target,pc)) continue;
+                    auto* enemy = LivingEnemy(actor,target->GetOwner());
+                    if (!enemy || enemy->MarkableComponent != target) continue;
                     BrtUiJournal::Note(actor,BrtUiJournal::Stage::Visible);
-                    if (auto info = Capture(hud,head,target,plane,actor)) Draw(hud,pc,target,*info,actor);
+                    const bool confirmed = head->MarkedStatus != EPBMarkedStatus::VisionMark;
+                    if (auto info = CaptureAt(hud,enemy->K2_GetActorLocation(),head->Camp,target,plane,actor,confirmed))
+                        Draw(hud,pc,target,*info,actor);
                 }
             };
             visit(marks->IndicatorMap);
@@ -276,7 +370,7 @@ struct View {
                     auto* enemy = LivingEnemy(actor,mark->MarkResult.MarkTarget_5_1C9EF1EB484D46D6C0CF7BA74F365E89);
                     auto* key = enemy ? enemy->MarkableComponent : nullptr;
                     if (UKismetSystemLibrary::IsValid(key) && key->GetOwner() == enemy && key->MarkableType == EPBMarkableType::Character) {
-                        if (auto info = CaptureAt(hud,enemy->K2_GetActorLocation(),EPBCamp::Enemy,key,plane,actor))
+                        if (auto info = CaptureAt(hud,enemy->K2_GetActorLocation(),EPBCamp::Enemy,key,plane,actor,true))
                             Draw(hud,pc,key,*info,actor);
                     }
                 }
@@ -292,24 +386,30 @@ struct View {
             }
             for (const auto& ref : sharedPings) {
                 auto* ping = static_cast<AMarkActor_C*>(ref.Resolve());
-                if (!ping || !UKismetSystemLibrary::IsValid(ping->MarkWidget)) continue;
-                auto* w = ping->MarkWidget;
-                if (w->GetOwningPlayer() != pc || !w->IsInViewport() || !w->IsVisible() ||
-                    !(w->GetRenderOpacity() > 0) || !UKismetSystemLibrary::IsValid(w->TargetImage)) continue;
-                bool shown = true;
-                for (UWidget* item = w->TargetImage; item; item = item->GetParent())
-                    if (!item->IsVisible() || !(item->GetRenderOpacity() > 0)) { shown = false; break; }
-                const auto size = USlateBlueprintLibrary::GetLocalSize(w->TargetImage->GetCachedGeometry());
-                if (!shown || !(size.X > 0 && size.Y > 0) || !UKismetSystemLibrary::IsValid(w->MarkActor) ||
-                    w->MarkActor != ping->MarkResult.MarkTarget_5_1C9EF1EB484D46D6C0CF7BA74F365E89) continue;
+                if (!ping) continue;
                 auto* source = ping->MarkResult.MarkOwner_3_DD6BB39548A6E38B8E9D27BD82A51719;
                 if (!UKismetSystemLibrary::IsValid(source) || source == actor ||
                     !source->IsA(APBCharacter::StaticClass()) || static_cast<APBCharacter*>(source)->TeamID != actor->TeamID) continue;
                 auto* enemy = LivingEnemy(actor,ping->MarkResult.MarkTarget_5_1C9EF1EB484D46D6C0CF7BA74F365E89);
                 auto* key = enemy ? enemy->MarkableComponent : nullptr;
                 if (!UKismetSystemLibrary::IsValid(key) || key->GetOwner() != enemy || key->MarkableType != EPBMarkableType::Character) continue;
+                // 标记者的 Mark 和报点的 MarkResult 都由零售游戏复制；两者相符时不依赖主画面控件的布局。
+                auto* current = source->IsA(APBCharacter_BP_C::StaticClass()) ? static_cast<APBCharacter_BP_C*>(source)->Mark : nullptr;
+                if (UKismetSystemLibrary::IsValid(current) && current != ping) continue;
+                if (current != ping) {
+                    // 不同 Actor 的复制次序不固定。发送者引用未到时，仍接受本机原版已显示的同目标提示。
+                    auto* w = ping->MarkWidget;
+                    if (!UKismetSystemLibrary::IsValid(w) || w->GetOwningPlayer() != pc || !w->IsInViewport() ||
+                        !w->IsVisible() || !(w->GetRenderOpacity() > 0) || w->MarkActor != enemy ||
+                        !UKismetSystemLibrary::IsValid(w->TargetImage)) continue;
+                    bool shown = true;
+                    for (UWidget* item = w->TargetImage; item; item = item->GetParent())
+                        if (!item->IsVisible() || !(item->GetRenderOpacity() > 0)) { shown = false; break; }
+                    const auto size = USlateBlueprintLibrary::GetLocalSize(w->TargetImage->GetCachedGeometry());
+                    if (!shown || !(size.X > 0 && size.Y > 0)) continue;
+                }
                 BrtUiJournal::Note(actor,BrtUiJournal::Stage::TeamPing);
-                if (auto info = CaptureAt(hud,enemy->K2_GetActorLocation(),EPBCamp::Enemy,key,plane,actor))
+                if (auto info = CaptureAt(hud,enemy->K2_GetActorLocation(),EPBCamp::Enemy,key,plane,actor,true))
                     if (Draw(hud,pc,key,*info,actor)) BrtUiJournal::Note(actor,BrtUiJournal::Stage::TeamPingDot);
             }
             // 本方已确认的侦察信号按游戏自己的名单失效；雷达不再重复主画面的视野判定。
@@ -325,12 +425,35 @@ struct View {
                     auto* enemy = LivingEnemy(actor,key->GetOwner());
                     if (!enemy || enemy->MarkableComponent != key) continue;
                     const auto at = enemy->K2_GetActorLocation();
-                    if (auto info = CaptureAt(hud, at, EPBCamp::Enemy, key, plane, actor)) Draw(hud,pc,key,*info,actor);
+                    if (auto info = CaptureAt(hud, at, EPBCamp::Enemy, key, plane, actor,true)) Draw(hud,pc,key,*info,actor);
                 }
             };
             visitConfirmed(marks->MarkedArray,[&](auto* key) { return key->bMarked && mine(key->MarkCounterArray); });
             visitConfirmed(marks->SharedMarkedArray,[&](auto* key) { return key->bSharedMarked && mine(key->SharedMarkCounterArray); });
             visitConfirmed(marks->SensorMarkedArray,[&](auto* key) { return key->bMarkedBySensor && mine(key->SensorMarkCounterArray); });
+            visitConfirmed(marks->DynamicMarkableArray,[&](auto* key) {
+                return (key->bMarked && mine(key->MarkCounterArray)) ||
+                    (key->bSharedMarked && mine(key->SharedMarkCounterArray)) ||
+                    (key->bMarkedBySensor && mine(key->SensorMarkCounterArray));
+            });
+            // 零售 Enemy Pin Self 从目标的 MarkCounterArray 取标记者，却只给 PlayerController_BP
+            // 生成 MarkActor。AI 控制器走不到那一步；在本机 HUD 已知的目标上核对其复制来源。
+            const auto friendlyBot = [&](const auto& sources) {
+                for(auto* src:sources)if(UKismetSystemLibrary::IsValid(src) && src->bIsABot &&
+                    src!=pc->PlayerState && src->GetTeamId()==actor->TeamID)return true;
+                return false;
+            };
+            for(const auto& row:marks->InfoMap) {
+                auto* key=row.Key();
+                if(!UKismetSystemLibrary::IsValid(key) || key->MarkableType!=EPBMarkableType::Character)continue;
+                auto* enemy=LivingEnemy(actor,key->GetOwner());
+                if(!enemy || enemy->MarkableComponent!=key ||
+                    (!friendlyBot(key->MarkCounterArray) && !friendlyBot(key->SharedMarkCounterArray)))continue;
+                // 缓存只用于确认客户端已知道该目标；坐标取当前角色，避免用未初始化的缓存原点。
+                BrtUiJournal::Note(actor,BrtUiJournal::Stage::FriendlyBotMark);
+                if(auto info=CaptureAt(hud,enemy->K2_GetActorLocation(),EPBCamp::Enemy,key,plane,actor,true))
+                    if(Draw(hud,pc,key,*info,actor))BrtUiJournal::Note(actor,BrtUiJournal::Stage::FriendlyBotDot);
+            }
         }
         std::erase_if(extras,[](const Extra& e){ if (e.kept) return false; e.Remove(); return true; });
     }

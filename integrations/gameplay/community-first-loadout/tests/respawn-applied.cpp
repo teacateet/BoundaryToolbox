@@ -40,6 +40,26 @@ int main(){
     assert(pc.pawn==&pawn && vehicle.LeftLauncher==atDeadline && !pawn.CurrentLeftLauncher && ps.deaths==1);
     assert(!ResolveItem(role,{"PEACE_GSW-DMR"},true).cls);
     UPBDataTableFunctionLibrary::redirect={"BAD-ROW"};assert(!ResolveItem(role,gun,true).cls);
+    for(auto name : {"SNIPER","PEACE","FORT"})roles.RowMap.push_back({{name},reinterpret_cast<std::uint8_t*>(&limits)});
+    for(auto name : {"RU-TP82","RU-PTRD"})weapons.RowMap.push_back({{name},reinterpret_cast<std::uint8_t*>(&weapon)});
+    UPBDataTableFunctionLibrary::redirect={};
+    assert(ResolveItem({"PEACE"},{"PEACE_RU-TP82"},true).definition.value=="RU-TP82");
+    assert(ResolveItem({"SNIPER"},{"SNIPER_RU-TP82"},true).definition.value=="RU-TP82");
+    assert(ResolveItem({"SNIPER"},{"SNIPER_RU-PTRD"},true).definition.value=="RU-PTRD");
+    assert(!ResolveItem({"PEACE"},{"PEACE_RU-PTRD"},true).cls);
+    assert(!ResolveItem({"FORT"},{"FORT_RU-TP82"},true).cls);
+    assert(!ResolveItem({"SNIPER"},{"SNIPER_RU-PTRD-HC"},true).cls);
+    UPBDataTableFunctionLibrary::redirect={"GSW-DMR"};assert(!ResolveItem({"PEACE"},{"PEACE_RU-TP82"},true).cls);
+    // 首命不接受普通重生回调，只有独立出生身份门确认时才可给同一副槽换试用实体。
+    ps.deaths=0;pawn.age=0.2f;ps.PossessedCharacterId={"PEACE"};UPBDataTableFunctionLibrary::redirect={};
+    brt::respawn_kit::Order trial{};trial.pc=&pc;trial.pawn=&pawn;trial.role=ps.PossessedCharacterId;
+    USubsystemBlueprintLibrary::field.config={{"RU-TP82"}};
+    assert(!Gun(trial,1,{"PEACE_RU-TP82"}));
+    assert(!GiveGun(trial,1,{"PEACE_RU-TP82"},[]{return false;}));
+    int gates=0;assert(!GiveGun(trial,1,{"PEACE_RU-TP82"},[&]{return ++gates<3;}));
+    assert(pawn.Inventory[1]==&second);
+    assert(GiveGun(trial,1,{"PEACE_RU-TP82"},[]{return true;}));
+    assert(pawn.Inventory[0]==changed && pawn.Inventory[1]!=&second && pawn.Inventory[1]->GetWeaponId()==FName{"RU-TP82"});
     for(auto* w:UGameplayStatics::guns)delete w;for(auto* p:UGameplayStatics::pods)delete p;
     std::cout<<"PASS server handler fixture: same pawn, weapon and pod applied; no receipt, duplicate, empty pod and deadline checked\n";
 }

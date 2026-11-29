@@ -1,0 +1,24 @@
+--- a/ProjectReboundMainDLL/Hooking/ServerEventHooks.cpp
++++ b/ProjectReboundMainDLL/Hooking/ServerEventHooks.cpp
+@@ -15,6 +15,8 @@
+ #include "../BrtInventory/OwnerFieldMenu.hpp"
+ #include "../BrtInventory/Birth.hpp"
+ #include "../SDK/Engine_parameters.hpp"
++#include "../BrtInventory/BotMobilityLoadout.hpp"
++#include "../Config/Config.h"
+ 
+ extern uintptr_t BaseAddress;
+ extern LibReplicate* libReplicate;
+@@ -160,6 +162,12 @@
+                       Character->CurrentLeftLauncher || Character->CurrentRightLauncher ||
+                       Character->CurrentMeleeWeapon))
+         return;
++    if (Config.IsPvE && Loadout)
++        if (auto config = brt::bot_mobility::WithEquipment(Character, *static_cast<const FPBRoleNetworkConfig*>(Loadout)))
++        {
++            BrtBuildLoadoutHook.call<void>(Character, &*config);
++            return;
++        }
+     BrtBuildLoadoutHook.call<void>(Character, Loadout);
+ }
+ 

@@ -112,6 +112,8 @@ if ($Version -eq 'main') { $ownerModules += 'community-steam-names' }
 if ($IncludePveLayers) { $ownerModules += 'community-balanced-bots' }
 if ($IncludePveLayers -and $Version -eq 'main') { $ownerModules += 'community-room-count' }
 if ($IncludePveLayers -and $Version -eq 'main') { $ownerModules += 'community-bot-actions' }
+if ($IncludeFirstLoadout -and $IncludePveLayers -and $Version -eq 'main') { $ownerModules += 'community-bot-mobility' }
+if ($IncludePveLayers -and $Version -eq 'main') { $ownerModules += 'community-postmatch' }
 if ($IncludeDevRig) { $ownerModules += 'dev-rig' }
 foreach ($ownerModule in $ownerModules) {
     $moduleDirectory = Join-Path $kits $ownerModule

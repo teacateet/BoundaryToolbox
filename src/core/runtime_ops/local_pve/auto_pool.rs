@@ -267,7 +267,7 @@ impl Pool {
         game: u32,
         files: &LaunchFiles,
         verify: &impl Fn() -> Result<Option<u32>>,
-        stage: fn(&LaunchFiles, &str, u64) -> Result<(LaunchFiles, local_pve::Plan)>,
+        stage: fn(&LaunchFiles, &str, u64, Option<&str>) -> Result<(LaunchFiles, local_pve::Plan)>,
     ) -> Result<Option<Choice>> {
         let node = self.profile.process.id;
         let Some(mut socket) = self.control.accept_node(node)? else {
@@ -275,7 +275,10 @@ impl Pool {
         };
         let request: Prepare = read_line(&mut socket)?;
         let id = Uuid::parse_str(&request.request_id)?;
-        let idx = request.difficulty()?;
+        let idx = if local_pve::bot_rule(&request.mode).is_some() {
+            ensure!(request.map.is_some(),"实验模式必须明确选图");
+            None
+        } else { Some(request.difficulty()?) };
         ensure!(
             request.v == 1
                 && request.op == "prepare"
@@ -294,10 +297,10 @@ impl Pool {
             "此选择已处理"
         );
         let files = files.clone();
-        let turn = match &request.map {
-            Some(map) => local_pve::auto_room::selected_slot(&files, &request.mode, map)?,
-            None => self.turns[idx],
-        };
+        let turn = idx.map_or(0,|i|self.turns[i]);
+        if let Some(map) = &request.map {
+            local_pve::auto_room::check_selected(&files, &request.mode, map)?;
+        }
         // 只有同一大厅的合法新选择才替换已交接的房间。
         if let Some((previous, _)) = self.playing.take() {
             previous.retire()?;
@@ -311,7 +314,7 @@ impl Pool {
         let worker = thread::Builder::new()
             .name("pve-room-start".into())
             .spawn(move || {
-                let (files, plan) = stage(&files, &mode, turn)?;
+                let (files, plan) = stage(&files, &mode, turn, selected.as_deref())?;
                 let active = start_room(&files, plan, &guard, grant)?;
                 ensure!(selected.as_ref().is_none_or(|map| map == active.cfg.map()), "准备期间所选地图已变化");
                 Ok(active)
@@ -395,7 +398,7 @@ impl Pool {
             Ok(true) => {
                 self.playing = c.ready.take().map(|(active, _)| (active, c.request.request_id.clone()));
                 self.journal.record("join_ack");
-                self.count(c.request.difficulty()?)?;
+                if local_pve::bot_rule(&c.request.mode).is_none() { self.count(c.request.difficulty()?)?; }
                 return Ok(true);
             }
             Err(_) => self.journal.record("join-failed"),
@@ -409,7 +412,7 @@ impl Pool {
         mut child: Child,
         files: LaunchFiles,
         verify: impl Fn() -> Result<Option<u32>>,
-        stage: fn(&LaunchFiles, &str, u64) -> Result<(LaunchFiles, local_pve::Plan)>,
+        stage: fn(&LaunchFiles, &str, u64, Option<&str>) -> Result<(LaunchFiles, local_pve::Plan)>,
     ) -> Result<()> {
         let result = self.serve(&mut child, &files, &verify, stage);
         if self.playing.is_some() {
@@ -425,7 +428,7 @@ impl Pool {
         child: &mut Child,
         files: &LaunchFiles,
         verify: &impl Fn() -> Result<Option<u32>>,
-        stage: fn(&LaunchFiles, &str, u64) -> Result<(LaunchFiles, local_pve::Plan)>,
+        stage: fn(&LaunchFiles, &str, u64, Option<&str>) -> Result<(LaunchFiles, local_pve::Plan)>,
     ) -> Result<()> {
         let mut choice = None;
         let mut renewal = Instant::now();

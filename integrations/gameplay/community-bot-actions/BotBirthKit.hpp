@@ -1,6 +1,7 @@
 #pragma once
 #include "../SDK.hpp"
 #include "../Logging/LogManager.h"
+#include "BotPodPolicy.hpp"
 #include <algorithm>
 #include <random>
 #include <string>
@@ -26,9 +27,83 @@ inline int Draw(int count) {
     static thread_local std::mt19937 rng(std::random_device{}());
     return std::uniform_int_distribution<int>(0,count-1)(rng);
 }
-inline bool DirectPod(const std::string& cls) {
-    return cls=="PBEMPGrenadeLauncher_BP_C" || cls=="PBGrenadeLauncher_CQB_BP_C" ||
-           cls=="BP_PBImpulseGrenadeLauncher_C";
+inline FName SkinForSlot(const TMap<EPBPartSlotType,FName>& map,EPBPartSlotType slot) {
+    for(const auto& entry:map) if(entry.Key()==slot)return entry.Value();
+    return {};
+}
+inline bool GunSkin(UPBDataTableManager* m,const FPBWeaponDefinitionRow& row,FName gun,FPBWeaponNetworkConfig& cfg) {
+    const auto& scope=row.CustomScope.SuitScope;
+    if(scope.Num()<1 || scope.Num()>64)return false;
+    const int start=Draw(scope.Num());
+    for(int s=0;s<scope.Num();++s) {
+        const auto id=scope[(start+s)%scope.Num()];
+        const auto* suit=Find<FPBWeaponSuiteDefinitionRow>(m->WeaponSuitDefinitionDataTable.Get(),"PBWeaponSuiteDefinitionRow",id);
+        if(!suit)continue;
+        bool changed=false;
+        for(int i=0;i<cfg.WeaponPartConfigs.Num();++i) {
+            const auto slot=cfg.WeaponPartSlotTypeArray[i];
+            auto& part=cfg.WeaponPartConfigs[i];
+            const auto wanted=SkinForSlot(suit->PartSlotAndIDMap,slot);
+            const auto skin=SkinForSlot(suit->PartSlotAndSkinIDMap,slot);
+            if(wanted==FName{} || skin==FName{} || part.WeaponPartSpecialSkinID!=FName{} ||
+                Base(wanted,gun.ToString())!=Base(part.WeaponPartID,gun.ToString()) ||
+                part.WeaponPartSkinID==skin ||
+                !Find<FPBWeaponPartSkinDefinitionRow>(m->WeaponPartSkinDefinitionDataTable.Get(),"PBWeaponPartSkinDefinitionRow",skin))continue;
+            part.WeaponPartSkinID=skin;
+            part.WeaponPartSkinPaintingID={};
+            changed=true;
+        }
+        if(changed){ServerLog("[BRT-BOT-KIT] gun-suit selected="+id.ToString());return true;}
+    }
+    return false;
+}
+template<class T> inline UDataTable* SkinTable(const TSoftObjectPtr<T>& asset) {
+    if(auto* loaded=asset.Get())return loaded;
+    TSoftObjectPtr<UObject> ref{};
+    static_cast<FSoftObjectPtr&>(ref)=static_cast<const FSoftObjectPtr&>(asset);
+    auto* loaded=UKismetSystemLibrary::LoadAsset_Blocking(ref);
+    return loaded && loaded->IsA(UDataTable::StaticClass())?static_cast<UDataTable*>(loaded):nullptr;
+}
+inline void OperatorSkin(UPBDataTableManager* m,const FPBCharacterDefinitionRow& role,APBCharacter* pawn) {
+    const auto& scope=role.CustomScope.SpaceSuitSkinScope;
+    auto& cfg=pawn->CharacterSkinConfig;
+    if(scope.Num()<1 || scope.Num()>64 || cfg.SkinIDArray.Num()!=cfg.SkinClassArray.Num() ||
+        cfg.SkinIDArray.Num()<1 || cfg.SkinIDArray.Num()>5)return;
+    // 只修改确认为此干员服装的现有槽，不把徽章、头饰或真人档案当作服装。
+    int index=-1;
+    for(int i=0;i<cfg.SkinIDArray.Num();++i)for(auto candidate:scope)if(cfg.SkinClassArray[i]==EPBSkinClass::Skin && candidate!=FName{} && candidate==cfg.SkinIDArray[i]) {
+        if(index>=0)return;
+        index=i;break;
+    }
+    if(index<0)return;
+    auto* redirects=SkinTable(m->SpaceSuitPaintingRedirectionDataTable);
+    auto* definitions=SkinTable(m->SkinPaintingDefinitionDataTable);
+    if(!redirects || !definitions)return;
+    const int start=Draw(scope.Num());
+    for(int i=0;i<scope.Num();++i) {
+        const auto id=scope[(start+i)%scope.Num()];
+        const auto* suit=Find<FPBCharacterSuiteDefinitionRow>(m->CharacterSkin_OperatorDefinitionDataTable.Get(),"PBCharacterSuiteDefinitionRow",id);
+        if(!suit || suit->SpaceSuitSkinPaintingIDArray.Num()>512)continue;
+        FName paint{};
+        const auto& paints=suit->SpaceSuitSkinPaintingIDArray;
+        if(paints.Num()) {
+            int seed=Draw(paints.Num());
+            for(int j=0;j<paints.Num();++j) {
+                auto c=paints[(seed+j)%paints.Num()];
+          const auto* redirect=Find<FPBSpaceSuitPaintingRedirectionRow>(redirects,"PBSpaceSuitPaintingRedirectionRow",c);
+          if(redirect && Find<FPBSkinPaintingDefinitionRow>(definitions,"PBSkinPaintingDefinitionRow",redirect->SkinPaintingDefinitionID)){paint=c;break;}
+            }
+        }
+        // 网络配置使用本服装的涂装 ID；通用材质 ID 只用于核验资源。
+        if(paint==FName{} || (id==cfg.SkinIDArray[index] && paint==cfg.SkinPaintingID))continue;
+        cfg.SkinIDArray[index]=id;
+        cfg.SkinPaintingID=paint;
+        UNetPushModelHelpers::MarkPropertyDirty(pawn,Name("CharacterSkinConfig"));
+        pawn->OnRep_CharacterSkinConfig();
+        pawn->ForceNetUpdate();
+        ServerLog("[BRT-BOT-KIT] operator-suit="+id.ToString()+" paint="+paint.ToString());
+        return;
+    }
 }
 inline const TArray<FName>* Parts(const FPBWeaponCustomScope& s,EPBPartSlotType slot) {
     // 仅改变已存在的消焰器和瞄具槽，不改变供弹、枪机和特殊射击方式。
@@ -63,6 +138,7 @@ inline void Gun(UPBDataTableManager* m,const FPBCharacterDefinitionRow& role,con
         if(current==FName{})continue;
         cfg.WeaponPartConfigs[i]={};cfg.WeaponPartConfigs[i].WeaponPartID=current==prior?base:choice;changed=true;
     }
+    changed=GunSkin(m,*row,def,cfg) || changed;
     if(!changed){ServerLog("[BRT-BOT-KIT] unchanged parts "+id.ToString());return;}
     const int total=gun->GetCurrentAmmo(),clip=gun->GetCurrentAmmoInClip();
     // 已部署原枪只更新现有配置槽，使用原生复制通知，不重新初始化整把枪。
@@ -81,7 +157,17 @@ inline void Gun(UPBDataTableManager* m,const FPBCharacterDefinitionRow& role,con
 inline void Pod(UPBDataTableManager* m,const FPBCharacterDefinitionRow& role,const std::string& owner,APBCharacter* pawn) {
     auto* v=pawn->CurrentVehicle;
     if(!v || v->GetCharacter()!=pawn || !v->HasAuthority() || pawn->CurrentLauncher)return;
+    const auto signature=owner=="PROBE"?Name("INFO-PROBE"):owner=="SNIPER"?Name("INFO-SNAPSHOT"):
+        owner=="FIXER"?Name("TAC-MED"):owner=="FORT"?Name("TAC-ADS"):FName{};
+    if(signature!=FName{})for(auto* pod:{v->LeftLauncher,v->RightLauncher})
+        if(pod && pod->GetOwnerPawn()==pawn && Base(pod->SavedData.ID,owner)==signature)return;
     bool left=v->LeftLauncher && (!v->RightLauncher || Draw(2)==0);
+    // 探测器和蜂巢使用不同挂点。优先替换另一侧。
+    if(owner=="PROBE" && v->LeftLauncher && v->RightLauncher){
+        const auto hive=Name("MISSILE-HIVE");
+        if(Base(v->LeftLauncher->SavedData.ID,owner)==hive)left=false;
+        else if(Base(v->RightLauncher->SavedData.ID,owner)==hive)left=true;
+    }
     auto& mounted=left?v->LeftLauncher:v->RightLauncher;
     auto& carried=left?pawn->CurrentLeftLauncher:pawn->CurrentRightLauncher;
     auto* old=mounted;
@@ -90,12 +176,14 @@ inline void Pod(UPBDataTableManager* m,const FPBCharacterDefinitionRow& role,con
     if(!old || (activeSlot && carried!=old) || old->GetOwnerPawn()!=pawn || !old->IsStandby() || old->bIsFiring || old->bPendingFiring)return;
     auto& scope=role.CustomScope.PodScope;
     if(scope.Num()<2 || scope.Num()>64)return;
-    auto id=scope[Draw(scope.Num())],base=Base(id,owner);
+    auto id=scope[Draw(scope.Num())];
+    if(signature!=FName{})for(auto allowed:scope)if(Base(allowed,owner)==signature){id=allowed;break;}
+    auto base=Base(id,owner);
     if(Base(old->SavedData.ID,owner)==base)return;
     auto* row=Find<FPBPodDefinitionRow>(m->PodDefinitionDataTable.Get(),"PBPodDefinitionRow",base);
     if(!row)return;
     auto* cls=UKismetSystemLibrary::LoadClassAsset_Blocking(row->PodClass);
-    if(!cls || !cls->IsSubclassOf(APBLauncher::StaticClass()) || !DirectPod(cls->GetName()))return;
+    if(!cls || !cls->IsSubclassOf(APBLauncher::StaticClass()) || brt::bot_pod::Classify(cls->GetName())==brt::bot_pod::Kind::Unsupported)return;
     auto transform=old->GetTransform();
     auto* a=UGameplayStatics::BeginDeferredActorSpawnFromClass(v,cls,transform,ESpawnActorCollisionHandlingMethod::AlwaysSpawn,old->GetOwner());
     if(!a)return;
@@ -122,6 +210,6 @@ inline void Apply(APBAIController* ai,APBCharacter* pawn) {
     auto* role=Find<FPBCharacterDefinitionRow>(m->CharacterDefinitionDataTable.Get(),"PBCharacterDefinitionRow",Name("AI_"+owner));
     if(!role || !role->bIsBot)return;
     ServerLog("[BRT-BOT-KIT] birth role="+owner+" age="+std::to_string(pawn->GetGameTimeSinceCreation()));
-    Gun(m,*role,owner,pawn);Pod(m,*role,owner,pawn);
+    OperatorSkin(m,*role,pawn);Gun(m,*role,owner,pawn);Pod(m,*role,owner,pawn);
 }
 }

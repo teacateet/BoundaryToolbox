@@ -135,6 +135,30 @@ async function serve(home, source, env, run) {
   }
 }
 
+async function checkNotices(client) {
+  const request = client.type('Request/QueryNotificationRequest', 'QueryNotificationRequest');
+  const response = client.type('Response/QueryNotificationResponse', 'QueryNotificationResponse');
+  const content = [
+    '如果你看到这条公告 那么证明你是使用BRT工具箱启动的 如果你在不正常渠道获取了工具箱 那么你被骗了',
+    '本工具箱由teacateet开发',
+    'GitHub链接https://github.com/teacateet/BoundaryToolbox',
+  ].join('\n');
+  let firstId;
+  for (const language of ['zh', 'en', 'zh']) {
+    const bytes = await client.wire('/notification.Notification/QueryNotification',
+      request.encode({ Platform: 'steam', LanguageCode: language }).finish());
+    const { Notifications: notices } = response.decode(bytes);
+    assert.deepEqual(notices.map(n => n.Title), ['BRT 工具箱公告', '4/01/2026 Patchnotes', '3/31/2026 Patchnotes', 'Project Rebound Alpha']);
+    const [notice] = notices;
+    assert.equal(notice.Content, content);
+    assert.equal(notice.LanguageCode, language);
+    assert.equal(notice.Platform, 'steam');
+    assert.match(notice.Id, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+    if (firstId) assert.equal(notice.Id, firstId);
+    firstId = notice.Id;
+  }
+}
+
 async function nativeClient(appDir, port, request, account = player) {
   const protobuf = require(path.join(appDir, 'node_modules/protobufjs'));
   const type = (file, name) => protobuf.loadSync(path.join(appDir, 'game/proto', file + '.proto'))
@@ -349,6 +373,7 @@ async function verify(area) {
     assert.equal((await request('GET', '/api/definitions/roles/no-such-fixture')).status, 404);
     const native = await nativeClient(appDir, ports[1], request);
     try {
+      await checkNotices(native);
       const archive = await native.archive(role, 'Sniper');
       assert.deepEqual(archive.map(row => row.PrimaryWeapon), ['None', 'None']);
       const a = JSON.parse((await native.query('QueryPlayList', 'QueryPlaylistResponse')).PlaylistsJSON);
@@ -524,6 +549,7 @@ async function verifyOfficial(area) {
       assert.ok(discovery.length && discovery.every(s => s.ipv4 === '127.0.0.1' && s.port === ports[2]));
       const session = await nativeClient(meta.appDir, ports[1], request, armoryAccount);
       try {
+        await checkNotices(session);
         const list = JSON.parse((await session.query('QueryPlayList', 'QueryPlaylistResponse')).PlaylistsJSON);
         assert.deepEqual(list.PVE.map(p => p.GameModeList[0]), ['Rush_PVE_Easy', 'Rush_PVE_Normal', 'Rush_PVE_Hard']);
         assert.ok(list.PVP.some(p => p.GameModeList.includes('Purge')));

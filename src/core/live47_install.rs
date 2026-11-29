@@ -4,9 +4,35 @@ use std::{fs, io, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
 use uuid::Uuid;
 use windows::{Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS}, core::PCWSTR};
 
-pub(super) const SHA: &str = "e4f480c54a6f792e1b40eb7e61b642c89e7e755d6b78c448b9a2ec042465c63c";
+pub(super) const SHA: &str = "3aaabf448c401416333e9f670cfea6687ee2ec33dc09325cc8e0129f80a2879e";
 const RETAIL: &str = "181c49ffb522b3eb01014c84fd9d3a2a5c0b66ae80a6a6addff4bdd6f8125843";
 const UPGRADABLE: &[&str] = &[
+    "55b331ad9ef6bbea882cb99ac72eb6c1a35b497e000f950c5201d69f99267cfd", // 19.20.59
+    "44ccbf9c5f0c5ad1955d8f4706c022cca03b896032e2a1e8224912e88b2e4cfb", // 19.20.59 QA component
+    "e326fb4b7914d18930c1e49235106189b40fedb2e46f112680bc45ac05df18f8", // 19.20.58
+    "90c18147fe7cd7d12b7d57d85f8543b4e13c953aff45e6ffa5b6168fe4bd0f03", // 19.20.58 QA component
+    "d0c3bc37db7e7ff45244e5357a2e2108d353eee991603e45c0a6aa7f9ef3ca5f", // 19.20.57
+    "f7d92c35623d6b587949f3fd1346ef720f04ef654bcc5c1ac334ffca2adc7cd6", // 19.20.57 QA component
+    "943bee937c6407a889c4c29c473ff8ad4a457262fafce79077013a8a42146b84", // 19.20.56
+    "a11e3096cd82e5ed576f574a450efcf58261e0dedcf60edc147d4d175955ef6e", // 19.20.56 QA component
+    "b890139bb0100dc74899613bdfc94c8e82c91e0f588bee3287b9e114095aa079", // 19.20.55
+    "7877a43bf77034dc21cc82c991d7297b7d5a81e499b01d7abb2e22917eda4a66", // 19.20.55 QA component
+    "3e1c873d07110b464cd7fc6a720e449f93d7b57e1e8915970d4d6072babe6198", // 19.20.54
+    "ca175b0062cd8fd3c038a20420144d3ae744ebc7694341fda91757be3db16630", // 19.20.54 QA component
+    "e64f587a19d20935de87619cea96fee3266b1cce5f398b48eda32890ae6ab03c", // 19.20.53
+    "8f24780a572119d26f4f1ae20f626e9d38bfffff16738142ad5fac9262efabf6", // 19.20.53 QA component
+    "b1c2e4442adcb3c96f6ac321a722b33cf07fff8b890ee88760083c843ece2fe6", // 19.20.52
+    "e376b8d18212acb36e856dba4c5912eb9b4996cba59d6980ea448e0b8b8afe50", // 19.20.52 QA component
+    "dacc2b0b8927096f3110370c185bffcd6236d81672459d6682414e0727f51669", // 19.20.51
+    "05ad075cffde9c703d612c8d0d044d16df6644821c0e2ff53769d5e60c457f7f", // 19.20.51 QA component
+    "bdb3cfcd7e9fb7c82ef89ca3ebbe6993cc5f3a763db9032587570656833dc29b", // 19.20.50
+    "9f49f0d5d41dbebf60ab7cffcc1abeb420b2fcd590c88d8b46e03ae1dcc57957", // 19.20.50 QA component
+    "2cb2456cfba8a936212ac89e52e4c5c426bba295128e85f187a4b98e0b03b047", // 19.20.49
+    "34ad2c934de604acb265a1ec2b513071dada7ba91d5859196dc1d4ce4dce97a5", // 19.20.48
+    "7d1edf74c0868efa42a32505220c2169fd2081b17abaa9152acd4348adc19fe6", // 19.20.47
+    "93f7caf065c04f98b2646e0633e16ff3243938eb692b4b52cd6cbbdc0723512c", // 19.20.46 玩家包
+    "97eb975377657151406c74ff9a7110ac613ad60402dac6ce76229e734bea7f4e", // 19.20.45 玩家包
+    "e4f480c54a6f792e1b40eb7e61b642c89e7e755d6b78c448b9a2ec042465c63c", // 19.20.43 / 19.20.44 正式玩法组件
     "4f70488812902f278091ee29ba7c1032cf1263dae1d4535eba2ddca69d762213", // 19.20.43 枪配读回候选
     "9f540df868777293ed740466c5a4d661e997ffe9fc166a3ce0c0d011d3919708", // 当前原始组件
     "64c18bfbc8f4b4649913d5798923bc064d1cf8dd2070dc3b4683ae40b377e4e6", // 19.20.43 待机挂点候选
@@ -45,7 +71,7 @@ const UPGRADABLE: &[&str] = &[
 ];
 
 pub(super) fn validated_bundle(runtime: &Path, target: &Path) -> Result<PathBuf> {
-    let file = runtime.join("components/gameplay/live47/Payload.dll");
+    let file = runtime.join("components/gameplay/live63/Payload.dll");
     ensure!(hash(&file).context("未能读取随包玩法组件，请完整解压新版 BRT")? == SHA,
         "随包玩法组件校验失败，请重新完整解压");
     ensure!(hash(&target.join(crate::core::GAME_EXE))? == RETAIL,

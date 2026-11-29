@@ -35,9 +35,11 @@ fn fixture_stage(
     files: &LaunchFiles,
     mode: &str,
     turn: u64,
+    selected: Option<&str>,
 ) -> Result<(LaunchFiles, local_pve::Plan)> {
     ensure!(turn <= 1, "重复推进了轮换");
-    let (files, plan) = local_pve::auto_room::stage(files, mode, turn)?;
+    let (files, plan) = local_pve::auto_room::stage(files, mode, turn, selected)?;
+    let fixture_map=selected.unwrap_or(if turn==0 {"CircularX"} else {"OSS"});
     let dir = plan.dir();
     ensure!(Some(dir) != files.launcher_exe.parent(), "没有使用独立 CWD");
     fs::write(dir.join("test-port"), plan.port().to_string())?;
@@ -48,11 +50,11 @@ fn fixture_stage(
     fs::write(dir.join("test-node"), files.game_exe.to_str().unwrap())?;
     fs::write(
         dir.join("test-delay"),
-        if turn == 0 { "5200" } else { "50" },
+        if fixture_map == "CircularX" { "5200" } else { "50" },
     )?;
     fs::write(
         dir.join("test-map"),
-        if turn == 0 { "CircularX" } else { "OSS" },
+        fixture_map,
     )?;
     let _ = fs::remove_file(dir.join("listening.json"));
     fs::write(files.server_dir.join("staging"), [])?;

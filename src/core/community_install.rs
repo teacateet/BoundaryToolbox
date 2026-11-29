@@ -374,8 +374,8 @@ impl InstallerCore {
         if present(target) {
             let changed = live47::finish(target, &bundled, &payload)?;
             let message = if changed {
-                "已更新本地人机玩法至 live47，已备份旧组件并保留玩家配装。".into()
-            } else { "已安装 live47；当前组件和玩家配装保持不变。".into() };
+                "已更新本地人机玩法至 live63，已备份旧组件并保留玩家配装。".into()
+            } else { "已安装 live63；当前组件和玩家配装保持不变。".into() };
             return Ok(obsolete::finish(message, target, &self.runtime_dir, &bundled));
         }
         let notify = |value, title: &str, detail: &str| {
@@ -414,9 +414,9 @@ impl InstallerCore {
             if !present(target) {
                 bail!("安装目录的文件在操作期间发生变化，请重新检查");
             }
-            notify(1.0, "安装完成", "ProjectRebound V0.8.4 · BRT live47");
+            notify(1.0, "安装完成", "ProjectRebound V0.8.4 · BRT live63");
             Ok(obsolete::finish(format!(
-                "社区环境安装完成：已补齐 {} 个文件，live47 已就绪。现在可以进入原版大厅。",
+                "社区环境安装完成：已补齐 {} 个文件，live63 已就绪。现在可以进入原版大厅。",
                 add.len()
             ), target, &self.runtime_dir, &bundled))
         })();

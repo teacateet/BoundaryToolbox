@@ -70,19 +70,22 @@ diff --git a/ProjectReboundMainDLL/Hooking/ServerLogicHooks.cpp b/ProjectRebound
 index bb32d93..d7b68cd 100644
 --- a/ProjectReboundMainDLL/Hooking/ServerLogicHooks.cpp
 +++ b/ProjectReboundMainDLL/Hooking/ServerLogicHooks.cpp
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,8 @@
  
  #include "ServerLogicHooks.h"
  #include "HookCore.h"
 +#include "../BrtInventory/BotPreference.hpp"
++#include "../BrtInventory/PracticeRoster.hpp"
  #include "../Core/GameOffsets.h"
  #include "../Logging/LogManager.h"
  #include "../Config/Config.h"
-@@ -278,6 +279,22 @@ void TickFlushHook(UNetDriver *NetDriver, float DeltaTime)
+@@ -278,6 +280,24 @@ void TickFlushHook(UNetDriver *NetDriver, float DeltaTime)
          {
              if (CurrentWorld->AuthorityGameMode)
              {
 +                auto* authority = CurrentWorld->AuthorityGameMode;
++                if (Config.IsPvE && authority->IsA(APBGameMode::StaticClass()))
++                    brt::bots::PracticeRoster(static_cast<APBGameMode*>(authority),brt::bots::Enabled());
 +                if (Config.IsPvE && brt::bots::Enabled() && authority->IsA(APBGameMode::StaticClass())) {
 +                    auto* mode = static_cast<APBGameMode*>(authority);
 +                    auto& caps = mode->TeamBotMaxNums;

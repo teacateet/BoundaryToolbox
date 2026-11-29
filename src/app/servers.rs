@@ -56,6 +56,7 @@ impl AppController {
                 None
             }
             Err(error) => {
+                self.close_friend_host();
                 self.show_error_dialog(self.tr("无法确认房间状态","Could not check the room","ルームを確認できません"),&error.to_string());
                 None
             }
@@ -89,7 +90,10 @@ impl AppController {
         }
         match copy_text_to_clipboard(self.ui.window(), &invite.to_string()) {
             Ok(()) => self.ui.set_fixed_room_status(format!("{} · UDP {port}", self.tr("邀请已复制","Invite copied","招待をコピーしました")).into()),
-            Err(error) => self.show_error_dialog(self.tr("复制邀请失败","Could not copy invite","招待をコピーできません"),&error.to_string()),
+            Err(error) => {
+                if vnt && let Some(session) = &self.vnt_session { session.unshare_room(); }
+                self.show_error_dialog(self.tr("复制邀请失败","Could not copy invite","招待をコピーできません"),&error.to_string());
+            }
         }
     }
 

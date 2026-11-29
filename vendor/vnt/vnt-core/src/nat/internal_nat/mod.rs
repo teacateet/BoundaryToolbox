@@ -239,3 +239,44 @@ impl PortMappingManager {
         udp_nat::stream_nat(recv_stream, send_stream, dst).await
     }
 }
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+    use crate::context::config::GameUdpShare;
+    use std::{sync::Arc, time::Duration};
+    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::UdpSocket, time::timeout};
+
+    #[tokio::test]
+    async fn an_established_game_stream_does_not_survive_regrant() -> anyhow::Result<()> {
+        // 只使用自己的回环 UDP 和内存双工流，不访问任何现有服务。
+        let game = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let port = game.local_addr()?.port();
+        let share = GameUdpShare::new(None);
+        let owned = Arc::new(|| true);
+        let old = share.grant_owned(port, owned.clone());
+        let own = Ipv4Addr::new(10, 26, 0, 2);
+        let net = SharedNetworkAddr::default();
+        net.set(NetworkAddr { ip: own, prefix_len: 24, gateway: Ipv4Addr::new(10, 26, 0, 1),
+            broadcast: Ipv4Addr::new(10, 26, 0, 255) });
+        let manager = PortMappingManager::new(true, false, Some(share.clone()), net);
+        let (mut member, host) = tokio::io::duplex(512);
+        let (reader, writer) = tokio::io::split(host);
+        let relay = tokio::spawn(async move { manager.udp_mapping(reader, writer, own.to_string(), port).await });
+        member.write_u32(4).await?;
+        member.write_all(b"game").await?;
+        let mut bytes = [0; 4];
+        let (n, reply) = timeout(Duration::from_secs(2), game.recv_from(&mut bytes)).await??;
+        assert_eq!((n, bytes), (4, *b"game"));
+        game.send_to(b"back", reply).await?;
+        assert_eq!(timeout(Duration::from_secs(2), member.read_u32()).await??, 4);
+        timeout(Duration::from_secs(2), member.read_exact(&mut bytes)).await??;
+        assert_eq!(bytes, *b"back");
+        share.revoke(old);
+        share.grant_owned(port, owned);
+        let _ = member.write_all(b"\x00\x00\x00\x04late").await;
+        timeout(Duration::from_secs(2), relay).await???;
+        assert!(timeout(Duration::from_millis(150), game.recv_from(&mut bytes)).await.is_err());
+        Ok(())
+    }
+}

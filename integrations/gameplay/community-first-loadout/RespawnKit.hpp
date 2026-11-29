@@ -78,7 +78,8 @@ inline Item ResolveItem(FName role, FName id, bool gun) {
     const auto& scope=gun ? r->CustomScope.WeaponScope : r->CustomScope.PodScope;
     bool approved=false;
     for(int i=0;i<scope.Num();++i) if(scope[i]==id){approved=true;break;}
-    if (!approved) return {};
+    const auto trial=(!approved && gun) ? TrialDefinition(role.ToString(),id.ToString()) : std::string_view{};
+    if (!approved && trial.empty()) return {};
     FName definition=UPBDataTableFunctionLibrary::GetItemRedirectionID(id);
     auto* table=gun ? mgr->WeaponDefinitionDataTable.Get() : mgr->PodDefinitionDataTable.Get();
     const char* type=gun ? "PBWeaponDefinitionRow" : "PBPodDefinitionRow";
@@ -93,7 +94,7 @@ inline Item ResolveItem(FName role, FName id, bool gun) {
             data=Row(table,type,definition);
         }
     }
-    if (!data) return {};
+    if (!data || (!trial.empty() && definition.ToString()!=trial)) return {};
     UClass* cls{};
     if (gun) {
         auto* row=reinterpret_cast<FPBWeaponDefinitionRow*>(data);
@@ -124,19 +125,19 @@ inline AActor* Spawn(UClass* cls, AActor* owner) {
     auto* a=UGameplayStatics::BeginDeferredActorSpawnFromClass(owner,cls,transform,ESpawnActorCollisionHandlingMethod::AlwaysSpawn,owner);
     return a ? UGameplayStatics::FinishSpawningActor(a,transform) : nullptr;
 }
-inline bool Gun(Order& order, int i, FName id) {
+template<class Alive> inline bool GiveGun(Order& order, int i, FName id, Alive alive) {
     auto* pawn=order.pawn; auto& inv=pawn->Inventory;
-    if (i>=inv.Num() || inv.Num()>2 || pawn->PendingWeapon) return false;
+    if (!alive() || i<0 || i>=inv.Num() || inv.Num()>2 || pawn->PendingWeapon) return false;
     auto* old=inv[i]; if (!old || old->GetPawnOwner()!=pawn || id==FName{}) return false;
     auto item=ResolveItem(order.role,id,true);
-    if (!item.cls || item.Matches(old->GetWeaponId()) || Living(order.pc,order.role)!=pawn) return false;
+    if (!item.cls || item.Matches(old->GetWeaponId()) || !alive()) return false;
     auto* field=static_cast<UPBFieldModManager*>(USubsystemBlueprintLibrary::GetWorldSubsystem(pawn,UPBFieldModManager::StaticClass()));
     if (!field) return false;
     auto cfg=field->GetWeaponNetworkConfig(order.role,id);
     if (!item.Matches(cfg.WeaponID)) return false;
     auto* fresh=static_cast<APBWeapon*>(Spawn(item.cls,pawn)); if (!fresh) return false;
     fresh->InitWeapon(cfg,false);
-    if (!item.Matches(fresh->GetWeaponId()) || Living(order.pc,order.role)!=pawn || i>=inv.Num() || inv[i]!=old) {fresh->K2_DestroyActor(); return false;}
+    if (!item.Matches(fresh->GetWeaponId()) || !alive() || i>=inv.Num() || inv[i]!=old) {fresh->K2_DestroyActor(); return false;}
     const bool selected=pawn->CurrentWeapon==old;
     const int total=old->GetCurrentAmmo(),clip=old->GetCurrentAmmoInClip(),n=inv.Num();
     // 保持原生槽位顺序；只释放被替换的旧实例。
@@ -155,6 +156,9 @@ inline bool Gun(Order& order, int i, FName id) {
     if (selected) pawn->EquipPendingWeapon(fresh);
     old->K2_DestroyActor();fresh->ForceNetUpdate();pawn->ForceNetUpdate();
     return true;
+}
+inline bool Gun(Order& order, int i, FName id) {
+    return GiveGun(order,i,id,[&]{return Living(order.pc,order.role)==order.pawn;});
 }
 inline bool Pod(Order& order,int i,FName id) {
     auto* pawn=order.pawn; auto* v=pawn->CurrentVehicle;

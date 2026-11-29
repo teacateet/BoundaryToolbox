@@ -109,6 +109,7 @@ function stageRelease(dir, patched, { matcherPort, progress, ready, setupSource 
     git(['apply', '--check', path.join(__dirname, 'playlist.patch')]);
     git(['apply', path.join(__dirname, 'playlist.patch')]);
     fs.copyFileSync(path.join(__dirname, 'native-menu.cjs'), path.join(app, 'native-menu.cjs'));
+    fs.copyFileSync(path.join(__dirname, 'bot-mode-catalog.json'), path.join(app, 'bot-mode-catalog.json'));
     if (progress) {
       const extra = path.join(__dirname, 'session-progress.patch');
       git(['apply', '--check', extra]);
@@ -521,7 +522,9 @@ async function exerciseAutoPool(app, ports, signer, archiveCheck = false) {
           for (const row of catalog.rows) {
             const def=retail.roles[row.id];
             for (const [field,scope] of [['pod','podScope'],['mobility','mobilityScope'],['melee','meleeWeaponScope'],['weapon','weaponScope']]) {
-              assert.deepEqual([...row[field]].sort(),[...def[scope]].sort(),row.id+' '+field);
+              const trials = field!=='weapon' ? [] : row.id==='PEACE' ? ['PEACE_RU-TP82'] :
+                row.id==='SNIPER' ? ['SNIPER_RU-TP82','SNIPER_RU-PTRD'] : [];
+              assert.deepEqual([...row[field]].sort(),[...def[scope],...trials].sort(),row.id+' '+field);
             }
           }
         }

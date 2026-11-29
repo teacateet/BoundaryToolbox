@@ -103,6 +103,7 @@ impl ServerOutbound {
     }
 
     pub async fn send_raw(&self, dest_ip: Ipv4Addr, buf: NetPacket<Bytes>) -> anyhow::Result<()> {
+        PacketCrypto::require_quic(&buf)?;
         let Some(server_id) = self
             .server_info_collection
             .find_ip_to_server(&self.server_id_list, &dest_ip)
@@ -119,6 +120,7 @@ impl ServerOutbound {
             .context("connect server task failed")
     }
     pub async fn send_default_raw(&self, buf: NetPacket<Bytes>) -> anyhow::Result<()> {
+        PacketCrypto::require_quic(&buf)?;
         let Some(server_id) = self
             .server_info_collection
             .find_connected_server(&self.server_id_list)
@@ -137,193 +139,9 @@ impl ServerOutbound {
 
     pub async fn send_raw_broadcast(
         &self,
-        exclude_ips: Option<Vec<Ipv4Addr>>,
-        buf: NetPacket<Bytes>,
+        _exclude_ips: Option<Vec<Ipv4Addr>>,
+        _buf: NetPacket<Bytes>,
     ) -> anyhow::Result<()> {
-        let buf = buf.into_buffer();
-        let expired = Duration::from_secs(5);
-
-        let map: HashMap<u32, (Vec<Ipv4Addr>, u32)> =
-            self.server_info_collection.server_client_ip_map();
-        if map.is_empty() {
-            bail!("no connected servers with clients");
-        }
-
-        // 只有一个服务器，直接发送
-        if map.len() == 1 {
-            let (server_id, (ips, _)) = map.iter().next().expect("map has exactly one element");
-            if ips.is_empty() {
-                return Ok(());
-            }
-            let sender = self
-                .sender
-                .get(server_id)
-                .context("server sender not found")?;
-
-            return if let Some(exclude_ips) = exclude_ips {
-                send_exclude_broadcast(sender.clone(), buf, exclude_ips, expired).await
-            } else {
-                send_direct(sender.clone(), buf, expired).await
-            };
-        }
-
-        // 找到最优服务器
-        let (max_server_id, (max_ips, _)) = map
-            .iter()
-            .max_by(|(_, (ips_a, rtt_a)), (_, (ips_b, rtt_b))| {
-                let score_a = ips_a.len() as f64 / (*rtt_a as f64 + 1.0);
-                let score_b = ips_b.len() as f64 / (*rtt_b as f64 + 1.0);
-                score_a
-                    .partial_cmp(&score_b)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .context("failed to find server with most IPs")?;
-        if max_ips.is_empty() {
-            return Ok(());
-        }
-        let max_ip_set: std::collections::HashSet<_> = max_ips.iter().collect();
-        let exclude_set: std::collections::HashSet<_> = exclude_ips
-            .as_ref()
-            .map(|ips| ips.iter().collect())
-            .unwrap_or_default();
-
-        let mut handles = Vec::new();
-
-        // 任务1: 向主服务器发送
-        let sender = self
-            .sender
-            .get(max_server_id)
-            .cloned()
-            .context("max server sender not found")?;
-
-        if let Some(exclude_ips) = exclude_ips.clone() {
-            let buf_clone = buf.clone();
-            let handle = tokio::spawn(async move {
-                send_exclude_broadcast(sender, buf_clone, exclude_ips, expired).await
-            });
-            handles.push(handle);
-        } else {
-            let buf_clone = buf.clone();
-            let handle = tokio::spawn(async move { send_direct(sender, buf_clone, expired).await });
-            handles.push(handle);
-        }
-
-        // 任务2-N: 向其他服务器发送目标广播
-        for (server_id, (ips, _rtt)) in map.iter() {
-            if *server_id == *max_server_id {
-                continue;
-            }
-
-            // 筛选目标IP：不在最大服务器中，也不在排除列表中
-            let target_ips: Vec<Ipv4Addr> = ips
-                .iter()
-                .filter(|ip| !max_ip_set.contains(ip) && !exclude_set.contains(ip))
-                .copied()
-                .collect();
-
-            if target_ips.is_empty() {
-                continue;
-            }
-
-            let sender = match self.sender.get(server_id).cloned() {
-                Some(s) => s,
-                None => continue,
-            };
-            let buf_clone = buf.clone();
-
-            let handle = tokio::spawn(async move {
-                send_target_broadcast(sender, target_ips, buf_clone, expired).await
-            });
-            handles.push(handle);
-        }
-
-        // 等待所有任务完成
-        let mut errors = Vec::new();
-        for handle in handles {
-            match handle.await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => errors.push(e),
-                Err(e) => errors.push(anyhow::anyhow!("task join error: {}", e)),
-            }
-        }
-
-        if !errors.is_empty() {
-            bail!(
-                "broadcast failed with {} errors: {:?}",
-                errors.len(),
-                errors
-            );
-        }
-
-        Ok(())
+        bail!("BRT rooms do not send virtual-IP broadcasts")
     }
-}
-async fn send_exclude_broadcast(
-    sender: Sender<(Bytes, Instant)>,
-    buf: Bytes,
-    exclude_ips: Vec<Ipv4Addr>,
-    expired: Duration,
-) -> anyhow::Result<()> {
-    let broadcast = SelectiveBroadcast::new(&exclude_ips, buf.to_vec());
-    let bytes = broadcast.encode_bytes_mut();
-
-    let mut packet = NetPacket::new(TransmissionBytes::zeroed(HEAD_LENGTH + bytes.len()))?;
-    packet.set_msg_type(MsgType::ExcludeBroadcast);
-    packet.set_ttl(5);
-    packet.payload_mut().copy_from_slice(&bytes);
-
-    sender
-        .send_timeout(
-            (
-                packet.into_buffer().into_bytes().freeze(),
-                Instant::now() + expired,
-            ),
-            expired,
-        )
-        .await
-        .context("failed to send exclude broadcast")?;
-
-    Ok(())
-}
-
-// 直接发送原始数据
-async fn send_direct(
-    sender: Sender<(Bytes, Instant)>,
-    buf: Bytes,
-    expired: Duration,
-) -> anyhow::Result<()> {
-    sender
-        .send_timeout((buf, Instant::now() + expired), expired)
-        .await
-        .context("failed to send direct broadcast")?;
-
-    Ok(())
-}
-
-async fn send_target_broadcast(
-    sender: Sender<(Bytes, Instant)>,
-    target_ips: Vec<Ipv4Addr>,
-    buf: Bytes,
-    expired: Duration,
-) -> anyhow::Result<()> {
-    let target_broadcast = SelectiveBroadcast::new(&target_ips, buf.to_vec());
-    let target_bytes = target_broadcast.encode_bytes_mut();
-
-    let mut packet = NetPacket::new(TransmissionBytes::zeroed(HEAD_LENGTH + target_bytes.len()))?;
-    packet.set_msg_type(MsgType::TargetBroadcast);
-    packet.set_ttl(5);
-    packet.payload_mut().copy_from_slice(&target_bytes);
-
-    sender
-        .send_timeout(
-            (
-                packet.into_buffer().into_bytes().freeze(),
-                Instant::now() + expired,
-            ),
-            expired,
-        )
-        .await
-        .context("failed to send target broadcast")?;
-
-    Ok(())
 }

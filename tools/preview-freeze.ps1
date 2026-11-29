@@ -18,6 +18,18 @@ function Assert-PreviewDownloadLinks {
     param([string]$Version, [string]$Readme, [string]$Guide)
     $releases = 'https://github.com/teacateet/BoundaryToolbox/releases'
     $download = "$releases/download/v$Version/BRT-$Version-preview-win64.zip"
+    if ($Version -in '19.20.46','19.20.47','19.20.48','19.20.49','19.20.50','19.20.51','19.20.52','19.20.53','19.20.54','19.20.55','19.20.56','19.20.57','19.20.58','19.20.59','19.20.60') {
+        $label = if ($Version -eq '19.20.60') { 'live63' } elseif ($Version -eq '19.20.59') { 'live62' } elseif ($Version -eq '19.20.58') { 'live61' } elseif ($Version -eq '19.20.57') { 'live60' } elseif ($Version -eq '19.20.56') { 'live59' } elseif ($Version -eq '19.20.55') { 'live58' } elseif ($Version -eq '19.20.54') { 'live57' } elseif ($Version -eq '19.20.53') { 'live56' } elseif ($Version -eq '19.20.52') { 'live55' } elseif ($Version -eq '19.20.51') { 'live54' } elseif ($Version -eq '19.20.50') { 'live53' } elseif ($Version -eq '19.20.49') { 'live52' } elseif ($Version -eq '19.20.48') { 'live51' } elseif ($Version -eq '19.20.47') { 'live50' } else { 'live49' }
+        # 本地验收包只链接真实存在的公开发布页和本地更新日志。
+        if (!$Readme.Contains("[下载已公开的 Windows x64 玩家工具箱]($releases)") -or
+            !$Readme.Contains("[$Version 本地更新日志](docs/BRT-$Version.md)") -or
+            !$Guide.Contains("**Windows x64 · BRT $Version · $label。**") -or
+            !$Guide.Contains("[项目发布页]($releases)") -or
+            $Readme.Contains($download) -or $Guide.Contains($download)) {
+            throw "BRT $Version 本地包说明缺失，或链接到未发布的玩家包。"
+        }
+        return
+    }
     $buttons = [regex]::Matches($Readme, '(?m)^\*\*\[下载 Windows x64 玩家工具箱[^\r\n]+')
     $expectedButton = "**[下载 Windows x64 玩家工具箱（ZIP，$Version 预览版）]($download)**"
     if ($buttons.Count -ne 1 -or !$buttons[0].Value.StartsWith($expectedButton, [StringComparison]::Ordinal) -or

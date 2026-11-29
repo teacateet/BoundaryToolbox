@@ -18,10 +18,11 @@
      BrtDeathMenu::Tick(world, localPlayer);
 --- a/ProjectReboundMainDLL/Hooking/ServerLogicHooks.cpp
 +++ b/ProjectReboundMainDLL/Hooking/ServerLogicHooks.cpp
-@@ -5,6 +5,7 @@
+@@ -5,7 +5,8 @@
  #include "ServerLogicHooks.h"
  #include "HookCore.h"
  #include "../BrtInventory/BotPreference.hpp"
+ #include "../BrtInventory/PracticeRoster.hpp"
 +#include "../BrtInventory/RoomCount.hpp"
  #include "../Core/GameOffsets.h"
  #include "../Logging/LogManager.h"

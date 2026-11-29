@@ -12,6 +12,7 @@ pub(super) struct DirectoryState {
     pub(super) preparing: bool,
     // 关闭写端会通知 SDK 子进程撤下公开大厅；主进程意外退出也会触发 EOF。
     host: Option<(Uuid, ChildStdin)>,
+    ready_deadline: Option<Instant>,
     fetching: bool,
     last_refresh: Option<Instant>,
 }
@@ -21,6 +22,9 @@ impl DirectoryState {
     }
     pub(super) fn advertising(&self) -> bool {
         self.host.is_some()
+    }
+    pub(super) fn awaiting_confirmation(&self) -> bool {
+        self.ready_deadline.is_some()
     }
 }
 
@@ -38,8 +42,10 @@ fn command(target: &std::path::Path, op: &str) -> anyhow::Result<std::process::C
 impl AppController {
     pub(super) fn clear_public_listing(&mut self) {
         let was_public = self.public_rooms.preparing || self.public_rooms.host.is_some();
-        if was_public { if let Some(room)=&self.friend_room {room.revoke_game();} }
+        // 撤下公开邀请同时丢弃该房的凭据，之后的私人分享必须建立新的房间。
+        if was_public { self.close_friend_transport(); }
         self.public_rooms.host.take();
+        self.public_rooms.ready_deadline = None;
         self.public_rooms.preparing = false;
         self.ui.set_public_room_active(false);
         if was_public {
@@ -88,7 +94,8 @@ impl AppController {
     }
 
     pub(super) fn start_public_listing(&mut self, invite: friend_invite::Invite) {
-        self.public_rooms.preparing = false;
+        // 目录启动期间暂停已有共享；只有本次 Steam READY 能重新授权。
+        if let Some(room) = &self.friend_room { room.revoke_game(); }
         self.ui.set_friend_room_notice("".into());
         let id = Uuid::new_v4();
         let run = (|| -> anyhow::Result<ChildStdin> {
@@ -138,7 +145,11 @@ impl AppController {
             Ok(keep)
         })();
         match run {
-            Ok(keep) => self.public_rooms.host = Some((id, keep)),
+            Ok(keep) => {
+                self.public_rooms.preparing = false;
+                self.public_rooms.host = Some((id, keep));
+                self.public_rooms.ready_deadline = Some(Instant::now() + Duration::from_secs(45));
+            }
             Err(e) => {
                 self.clear_public_listing();
                 self.ui
@@ -153,6 +164,16 @@ impl AppController {
         }
         match result {
             Ok(()) => {
+                let Some(deadline) = self.public_rooms.ready_deadline.take() else { return; };
+                if Instant::now() >= deadline {
+                    self.disconnect_friend_room();
+                    return;
+                }
+                if let Err(e) = self.grant_friend_game() {
+                    self.disconnect_friend_room();
+                    self.ui.set_public_host_status(format!("公开失败：{e}").into());
+                    return;
+                }
                 self.ui.set_public_host_status(
                     self.tr(
                         "房间已公开，其他 BRT 玩家可以看到你的 Steam 昵称并加入。",
@@ -172,6 +193,11 @@ impl AppController {
     }
 
     pub(super) fn tick_public_rooms(&mut self) {
+        if self.public_rooms.ready_deadline.is_some_and(|d| Instant::now() >= d) {
+            self.clear_public_listing();
+            self.disconnect_friend_room();
+            self.ui.set_public_host_status(self.tr("公开房间超时。", "Room publication timed out.", "ルーム公開がタイムアウトしました。").into());
+        }
         if self.public_rooms.advertising() && !self.ui.get_busy() && self.open_room_port().is_none()
         {
             self.clear_public_listing();

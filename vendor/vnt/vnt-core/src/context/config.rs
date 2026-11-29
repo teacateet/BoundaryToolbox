@@ -14,9 +14,13 @@ pub const MAX_NAME_LEN: usize = 128;
 pub const MAX_VERSION_LEN: usize = 32;
 pub const MAX_MTU: u16 = 1500;
 
+pub fn valid_game_udp_port(port: u16) -> bool {
+    port >= 1024 && !matches!(port, 6969 | 8000 | 9000 | 9001)
+}
+
 /// 将本房唯一允许的 UDP 目的地转换为本机游戏入口，不解析主机名。
 pub fn shared_game_target(own: Ipv4Addr, shared: u16, destination: &str, port: u16) -> Option<std::net::SocketAddr> {
-    (shared != 0 && port == shared && destination.parse::<Ipv4Addr>().ok() == Some(own))
+    (valid_game_udp_port(shared) && port == shared && destination.parse::<Ipv4Addr>().ok() == Some(own))
         .then(|| std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, shared)))
 }
 
@@ -82,8 +86,30 @@ pub struct Config {
 }
 impl Config {
     pub fn check(&self) -> anyhow::Result<()> {
+        if self.room_identity.is_none() || self.password.as_deref().is_none_or(|p| p.trim().is_empty())
+            || !self.no_punch || self.fec || self.server_addr.iter().any(|s|
+                s.protocol_type == crate::tunnel_core::server::transport::config::ProtocolType::Dynamic)
+            || matches!(self.cert_mode, CertValidationMode::InsecureSkipVerification) {
+            bail!("BRT rooms require authenticated relay and QUIC; legacy peer transport is disabled");
+        }
+        // 房间凭据绝不授权通用 LAN 路由、任意端口代理或对外监听的本机入口。
+        if self.room_identity.is_some() || self.game_udp_port.is_some() {
+            let permitted_guest = match self.port_mapping.as_slice() {
+                [] => true,
+                [mapping] => mapping.protocol == pnet_packet::ip::IpNextHeaderProtocols::Udp
+                    && mapping.src_addr == (Ipv4Addr::LOCALHOST, 7777).into()
+                    && matches!(mapping.virtual_target_ip.octets()[0], 1..=126 | 128..=223)
+                    && mapping.dst_host.parse::<Ipv4Addr>().ok() == Some(mapping.virtual_target_ip)
+                    && valid_game_udp_port(mapping.dst_port),
+                _ => false,
+            };
+            if !self.no_tun || !self.no_nat || self.allow_port_mapping || !self.input.is_empty()
+                || !self.output.is_empty() || !permitted_guest {
+                bail!("room transport permits only a loopback game mapping");
+            }
+        }
         if let Some(share) = &self.game_udp_port && (!self.no_tun || self.allow_port_mapping || !self.no_nat ||
-            share.current() == Some(0) || !self.port_mapping.is_empty()) {
+            share.current().is_some_and(|port| !valid_game_udp_port(port)) || !self.port_mapping.is_empty()) {
             bail!("game UDP sharing requires an isolated host session");
         }
         if self.server_addr.is_empty() {

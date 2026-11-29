@@ -20,7 +20,6 @@ use quinn::congestion::BbrConfig;
 use quinn::crypto::rustls::QuicServerConfig;
 use quinn::{ClientConfig, Endpoint, EndpointConfig, TransportConfig, default_runtime};
 use rustls::ServerConfig;
-use sha2::{Digest, Sha256};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -116,13 +115,13 @@ pub(crate) async fn quic_tunnel_start(
 }
 pub fn room_tls(password:&str,identity:Option<crate::tls::RoomIdentity>)->anyhow::Result<(ServerConfig,rustls::ClientConfig)> {
     anyhow::ensure!(!password.is_empty(), "需要房间凭据");
+    let identity = identity.context("缺少房主身份证明，请创建好友房或使用带房主指纹的邀请")?;
     let (member,member_key)=tls::cert::generate_deterministic_cert(password)?;
     let mut roots=rustls::RootCertStore::empty(); roots.add(member.clone())?;
     let check=rustls::server::WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
     let (server_cert,server_key,pin)=match identity {
-        Some(tls::RoomIdentity::Host(host))=>{let (cert,key)=host.keys(); (cert,key,host.fingerprint())},
-        Some(tls::RoomIdentity::Guest(pin))=>(member.clone(),member_key.clone_key(),pin),
-        None => (member.clone(),member_key.clone_key(),Sha256::digest(member.as_ref()).into()),
+        tls::RoomIdentity::Host(host)=>{let (cert,key)=host.keys(); (cert,key,host.fingerprint())},
+        tls::RoomIdentity::Guest(pin)=>(member.clone(),member_key.clone_key(),pin),
     };
     let server=ServerConfig::builder().with_client_cert_verifier(check).with_single_cert(vec![server_cert],server_key)?;
     let client=rustls::ClientConfig::builder().dangerous().with_custom_certificate_verifier(

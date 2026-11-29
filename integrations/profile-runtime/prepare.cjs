@@ -288,6 +288,19 @@ function prepare(sourcePath, homePath, kit) {
       for (const file of new Set(group.map(h => h.file))) files.set(file, patch(files.get(file), group.filter(h => h.file === file)));
     }
     let entry = bindSoloParty(files.get(indexFile).toString('utf8'));
+    const encodeNotices = '        let ResponseBytes = QueryNotificationResponseType.encode(QueryNotificationResponse).finish();';
+    const noticeContent = [
+      '如果你看到这条公告 那么证明你是使用BRT工具箱启动的 如果你在不正常渠道获取了工具箱 那么你被骗了',
+      '本工具箱由teacateet开发',
+      'GitHub链接https://github.com/teacateet/BoundaryToolbox',
+    ].join('\n');
+    // 客户端用公告 ID 记录已读状态，刷新或重启后仍应识别为同一条。
+    entry = single(entry, encodeNotices, [
+      '        const brtNotice = BuildNotification("BRT 工具箱公告", ' + JSON.stringify(noticeContent) + ', "", LanguageCode, Platform, "Asia/Shanghai");',
+      '        brtNotice.Id = "f562ece1-9ca1-45b2-a03a-42bbf2e2ce68";',
+      '        QueryNotificationResponse.Notifications.unshift(brtNotice);',
+      encodeNotices,
+    ].join('\n'));
     const createSocket = 'const server = net.createServer((socket) => {';
     entry = single(entry, createSocket, createSocket + "\n  const squad = require('./party-lobby.cjs').attach(socket, protobuf);");
     const bindGate = '        socket.playerId = gateSessions.get(RPCPath);';
@@ -310,7 +323,7 @@ function prepare(sourcePath, homePath, kit) {
       'const DATA_DIR = path.join(__dirname, "..", "data", "loadouts");',
       'const DATA_DIR = require("../profile-location.json").loadoutDir;')));
     files.set('profile-location.json', Buffer.from(JSON.stringify({ source, sourceKind, loadoutDir })));
-    for (const name of ['native-menu.cjs', 'session-progress.cjs', 'ready-room.cjs', 'party-lobby.cjs', 'room-spawn.cjs', 'spawn-parts.cjs', 'receiver-main.json', 'role-paint-scope.cjs', 'role-paint-scopes.json', 'legacy-client.cjs']) {
+    for (const name of ['native-menu.cjs', 'bot-mode-catalog.json', 'session-progress.cjs', 'ready-room.cjs', 'party-lobby.cjs', 'room-spawn.cjs', 'spawn-parts.cjs', 'receiver-main.json', 'role-paint-scope.cjs', 'role-paint-scopes.json', 'legacy-client.cjs']) {
       files.set(name, readFile(kit, name));
     }
     files.set('LICENSE.txt', readFile(kit, 'release-084-LICENSE.txt'));

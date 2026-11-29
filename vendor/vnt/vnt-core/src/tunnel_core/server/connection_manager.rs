@@ -1,14 +1,11 @@
 use crate::compression::PacketCompression;
 use crate::context::config::Config;
-use crate::context::nat::{MyNatInfo, PunchBackoff};
-use crate::context::{AppState, NetworkAddr, NetworkRoute, PeerInfoMap, ServerInfoCollection};
+use crate::context::{AppState, NetworkAddr, ServerInfoCollection};
 use crate::crypto::PacketCrypto;
 use crate::enhanced_tunnel::inbound::EnhancedInbound;
-use crate::fec::FecDecoder;
 use crate::protocol::control_message::{
     ConfirmRegResponseMsg, RegistrationMode, RequestMessage, ResponseMessage,
 };
-use crate::tunnel_core::p2p::transport::punch::NatPuncher;
 use crate::tunnel_core::server::inbound::ServerTurnInboundHandler;
 use crate::tunnel_core::server::outbound::ServerOutbound;
 use crate::tunnel_core::server::rpc::{RpcNotifier, ServerRPC};
@@ -24,16 +21,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{Receiver, Sender};
 
 pub struct InboundHandlerConfig {
-    pub network_route: NetworkRoute,
     pub server_info: ServerInfoCollection,
-    pub nat_info: MyNatInfo,
-    pub peer_map: PeerInfoMap,
-    pub punch_backoff: PunchBackoff,
-    pub puncher: NatPuncher,
-    pub packet_crypto: PacketCrypto,
     pub packet_compression: PacketCompression,
     pub enhanced_inbound: EnhancedInbound,
-    pub fec_decoder: FecDecoder,
 }
 
 pub struct ServerTurnManager {

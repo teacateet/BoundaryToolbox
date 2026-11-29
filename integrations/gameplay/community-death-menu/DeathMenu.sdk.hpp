@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DeathMenu.hpp"
+#include "MarkedHeadRadar.hpp"
 
 namespace BrtDeathMenu
 {
@@ -366,6 +367,7 @@ inline void Travel(SDK::UWorld* world, SDK::UPBLocalPlayer* local, std::string_v
     const bool selected = SDK::UKismetSystemLibrary::ParseParam(
         SDK::UKismetSystemLibrary::GetCommandLine(), L"BrtLocalPveUi");
     room.Travel(selected, target, world, world->OwningGameInstance, local, Clock::now());
+    BrtHeadRadar::NoteLocalTravel(world, local, target);
     gesture = {};
     selection = {};
     inputReturn = {};

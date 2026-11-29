@@ -140,6 +140,43 @@ mod tests {
     }
 
     #[test]
+    fn vnt_room_identity_never_authorizes_extra_network_services() {
+        use vnt_ipc::{context::config::Config, tls::RoomIdentity};
+        let host: SocketAddrV4 = "10.26.0.8:18777".parse().unwrap();
+        let config = Config {
+            no_nat: true, no_tun: true, no_punch: true, password: Some("fixture-only-room".into()),
+            room_identity: Some(RoomIdentity::Guest([1; 32])),
+            port_mapping: guest_mapping(true, Some(host)).unwrap(),
+            server_addr: vec!["127.0.0.1:29872".parse().unwrap()],
+            ..Config::default()
+        };
+        assert!(config.check().is_ok());
+        for mapping in [
+            "tcp://127.0.0.1:7777-10.26.0.8-10.26.0.8:18777",
+            "udp://0.0.0.0:7777-10.26.0.8-10.26.0.8:18777",
+            "udp://127.0.0.1:7777-10.26.0.8-192.168.1.1:18777",
+            "udp://127.0.0.1:7777-10.26.0.8-10.26.0.8:8000",
+            "udp://127.0.0.1:7777-127.0.0.1-127.0.0.1:18777",
+        ] {
+            let mut changed = config.clone();
+            changed.port_mapping = vec![mapping.parse().unwrap()];
+            assert!(changed.check().is_err(), "{mapping}");
+        }
+        let mut changed = config.clone();
+        changed.output = vec!["192.168.0.0/16".parse().unwrap()];
+        assert!(changed.check().is_err());
+        changed = config.clone();
+        changed.port_mapping.push(config.port_mapping[0].clone());
+        assert!(changed.check().is_err());
+        changed = config.clone();
+        changed.allow_port_mapping = true;
+        assert!(changed.check().is_err());
+        changed = config;
+        changed.no_nat = false;
+        assert!(changed.check().is_err());
+    }
+
+    #[test]
     fn vnt_room_rejects_self_stale_and_unusable_addresses() {
         for own in [OWN, "10.26.0.3", "10.26.0.3/32"] {
             assert_eq!(

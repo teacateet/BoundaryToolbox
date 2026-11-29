@@ -19,6 +19,20 @@ use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use super::{LaunchFiles, hidden_command, kill_pids, path_match_key};
 
 mod map_choice;
+#[derive(Deserialize)]
+pub(super) struct BotRule {
+    id: String, source: String, class: String, maps: Vec<String>,
+}
+pub(super) fn bot_rule(id: &str) -> Option<(usize, &'static BotRule)> {
+    static RULES: std::sync::OnceLock<Vec<BotRule>> = std::sync::OnceLock::new();
+    RULES.get_or_init(|| serde_json::from_str(include_str!("../../../integrations/native-menu/bot-mode-catalog.json"))
+        .expect("invalid embedded local bot catalog")).iter().enumerate().find(|(_,r)| r.id == id)
+}
+pub(super) fn bot_class(rule: &BotRule, map: &str) -> Result<String> {
+    ensure!(rule.maps.iter().any(|m|m==map),"该地图不在本机模式候选表");
+    let leaf=rule.class.rsplit('/').next().context("本机模式类名缺失")?;
+    Ok(format!("{}.{leaf}_C",rule.class))
+}
 pub(in crate::core) mod auto_room;
 pub(in crate::core::runtime_ops) mod spawn_room;
 pub(crate) use map_choice::{DifficultyChoice, MapChoice};
@@ -50,6 +64,7 @@ pub(super) struct Plan {
     map: String,
     mode_id: String,
     difficulty_index: usize,
+    host_rule: String,
     mode_class: String,
 }
 
@@ -108,10 +123,15 @@ impl Plan {
             "PvE 地图配置无效"
         );
         let difficulty = config.difficulty.as_deref().unwrap_or("normal");
-        let difficulty_index = DIFFICULTIES.iter().position(|(key, _)| *key == difficulty)
-            .with_context(|| format!("无法核对 PvE 难度：{difficulty}"))?;
-        let mode_id = DIFFICULTIES[difficulty_index].1.to_owned();
-        let class = format!("BP_PBGameMode_{mode_id}");
+        let (difficulty_index,mode_id,mode_class) = if let Some((_,rule))=bot_rule(difficulty) {
+            ensure!(dir.file_name().and_then(|v|v.to_str())==Some(&format!("BRT-Auto-{difficulty}-{map}-{}",config.port)), "实验模式只用于本机手选自动房");
+            (1,rule.id.clone(),bot_class(rule,&map)?)
+        } else {
+            let i=DIFFICULTIES.iter().position(|(key,_)| *key==difficulty).with_context(||format!("无法核对 PvE 难度：{difficulty}"))?;
+            let id=DIFFICULTIES[i].1.to_owned();
+            let cls=format!("BP_PBGameMode_{id}");
+            (i,id,format!("/Game/Online/GameMode/{cls}.{cls}_C"))
+        };
         Ok(Self {
             dir: dir.to_owned(),
             _config: file,
@@ -119,8 +139,9 @@ impl Plan {
             map,
             mode_id,
             difficulty_index,
+            host_rule:difficulty.to_owned(),
             endpoint: SocketAddrV4::new(Ipv4Addr::LOCALHOST, config.port),
-            mode_class: format!("/Game/Online/GameMode/{class}.{class}_C"),
+            mode_class,
         })
     }
 
@@ -129,7 +150,7 @@ impl Plan {
         use std::os::windows::fs::MetadataExt;
         use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
         let target = files.game_exe.parent().context("缺少游戏目录")?.canonicalize()?;
-        let expected = target.join(format!("BRT-Auto-{}-{}-{}", DIFFICULTIES[self.difficulty_index].0, self.map, self.port()));
+        let expected = target.join(format!("BRT-Auto-{}-{}-{}", self.host_rule, self.map, self.port()));
         ensure!(self.dir.canonicalize()? == expected, "只允许在本次自动 PvE 房间使用本地档案");
         let lock = OpenOptions::new().read(true).write(true).share_mode(0)
             .create(true).truncate(false).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
@@ -204,12 +225,14 @@ impl Plan {
         check()?;
         let logs = StartupLogs::baseline(&self.dir)?;
         let mut command = hidden_command(self.launcher(files));
+        ensure!(self.managed_host.is_some() || bot_rule(&self.host_rule).is_none(), "实验模式只用于本机托管自动房");
+        command.env_remove("BRT_PVE_EXPERIMENTAL_MODE");
         spawn_room::clear(&mut command);
         configure(&mut command);
         if self.managed_host.is_some() {
             command.env_remove("NODE_PATH").env_remove("NODE_OPTIONS")
-                .args(["--no-global-search-paths", "-e", include_str!("../../../integrations/fixed-server/local-pve-host.cjs"), "--"])
-                .arg(&self.map).arg(DIFFICULTIES[self.difficulty_index].0)
+                .args(["--no-global-search-paths", "-e", concat!("'use strict';const BRT_PVE_CATALOG=",include_str!("../../../integrations/native-menu/bot-mode-catalog.json"),";\n",include_str!("../../../integrations/fixed-server/local-pve-host.cjs")), "--"])
+                .arg(&self.map).arg(&self.host_rule)
                 .arg(self.port().to_string()).arg(crate::core::LOCAL_LOGIC_SERVER_URL)
                 .stdin(Stdio::piped());
         } else {

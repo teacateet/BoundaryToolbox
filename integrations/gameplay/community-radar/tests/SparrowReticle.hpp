@@ -28,8 +28,9 @@ template<class K, class V> struct TMap {
 };
 struct FVector { float X=0, Y=0, Z=0; };
 struct FVector2D { float X=0,Y=0; };
-struct FString { explicit FString(const wchar_t*) {} std::wstring ToWString() const { return {}; } };
-struct APBPlayerState : UObject { int team{}; int GetTeamId() const {return team;} };
+struct FString { explicit FString(const wchar_t*) {} explicit FString(std::string s): text(std::move(s)) {} std::string text; std::string ToString() const {return text;} std::wstring ToWString() const { return {}; } };
+struct AActor;
+struct APBPlayerState : UObject { AActor* PawnPrivate{}; int team{}; bool bIsABot{}; int GetTeamId() const {return team;} };
 struct APBGameState;
 struct AActor : UObject { bool bHidden=false; APBGameState* worldState{}; };
 struct APBSupplyPoint : AActor {
@@ -38,6 +39,7 @@ struct APBSupplyPoint : AActor {
 struct APBCharacter;
 struct UMarkWidget_C;
 struct UPBDynamicMarkableComponent;
+struct UPBLocalPlayer : UObject {};
 struct AMarkActor_C : AActor {
     UMarkWidget_C* MarkWidget{};
     static int StaticClass(){return 114;} bool IsA(int cls) const override {return cls==StaticClass();}
@@ -46,13 +48,16 @@ struct AMarkActor_C : AActor {
         AActor* MarkTarget_5_1C9EF1EB484D46D6C0CF7BA74F365E89{};
     } MarkResult;
 };
-struct APlayerController : UObject {
+struct APlayerController : AActor {
+    static int StaticClass(){return 116;} bool IsA(int cls) const override {return cls==StaticClass();}
+    UPBLocalPlayer* Player{};
     APBPlayerState* PlayerState{}; bool inside=true;
     void GetViewportSize(int* w,int* h){*w=960; *h=540;}
     bool ProjectWorldLocationToScreen(FVector,FVector2D* screen,bool){*screen={100,100};return inside;}
     bool local=true; APBCharacter* pawn=nullptr;
     bool IsLocalPlayerController() const { return local; } APBCharacter* K2_GetPawn() const { return pawn; }
 };
+using APBPlayerController = APlayerController;
 struct APBCharacter : AActor {
     static int StaticClass(){return 108;} bool IsA(int cls) const override {return cls==108;} int TeamID{};
     UPBDynamicMarkableComponent* MarkableComponent{};
@@ -82,7 +87,7 @@ struct UMarkWidget_C : UUserWidget {
 };
 struct UCanvasPanel : UWidget {};
 struct UTexture2D : UObject {};
-enum class EPBCamp { Enemy, Ally, Neutral };
+enum class EPBCamp { Enemy, Friend, Neutral };
 enum class EPBMarkableType { Character, Projectile, InteractiveObj, VitalObj };
 enum class EPBIndicatorStatus { InCircle, OnScreenAndOutOfCircle, Outside };
 enum class EPBMarkedStatus { SensorMark, ReconMark, VisionMark, RadarMark, None };
@@ -121,7 +126,9 @@ struct UUMG_HelmetHUD_MiniMap_C : UUserWidget {
     void K2_AddWidgetToCanvasPanel(UUMG_MinimapNode_C* widget) { if(attach)widget->parent=MiniMapNodeContainer; }
 };
 struct UPBMarkerManager : UObject {
-    TArray<UPBDynamicMarkableComponent*> MarkedArray, SharedMarkedArray, SensorMarkedArray;
+    struct HudInfo { FVector WorldLocation{}; };
+    TMap<UPBDynamicMarkableComponent*,HudInfo> InfoMap;
+    TArray<UPBDynamicMarkableComponent*> MarkedArray, SharedMarkedArray, SensorMarkedArray, DynamicMarkableArray;
     TArray<UPBMarkableComponent*> LocalMarkedArray;
     static int StaticClass() { return 102; }
     TMap<UPBMarkableComponent*,UPBIndicator*> IndicatorMap,VisionMarkedMap,ForceMarkedMap;
@@ -130,6 +137,17 @@ struct GameMode { std::string name="BP_PBGameMode_Rush_PVE_Normal_C"; std::strin
 struct ModeRef { GameMode* mode=nullptr; GameMode* Get() const { return mode; } GameMode* operator->() const { return mode; } };
 struct APBGameState : UObject {
     ModeRef GameModeClass; static int StaticClass() { return 103; } bool IsA(int k) const override { return k==StaticClass(); }
+    TArray<APBPlayerState*> PlayerArray;
+};
+using AGameStateBase = APBGameState;
+struct UNetConnection { APlayerController* PlayerController{}; AActor* OwningActor{}; };
+struct UNetDriver { UNetConnection* ServerConnection{}; };
+struct UWorld {
+    static inline UWorld* current{};
+    static UWorld* GetWorld(){return current;}
+    APBGameState* GameState{};
+    UNetDriver* NetDriver{};
+    void* OwningGameInstance{};
 };
 struct UKismetSystemLibrary {
     static FString GetProjectSavedDirectory() { return FString(L""); }
@@ -139,6 +157,8 @@ struct UKismetSystemLibrary {
 };
 struct USlateBlueprintLibrary { static FVector2D GetLocalSize(FVector2D size) { return size; } };
 struct UGameplayStatics {
+    static inline std::string levelName;
+    static FString GetCurrentLevelName(AActor*, bool) {return FString(levelName);}
     static inline TArray<AActor*> pings;
     static void GetAllActorsOfClass(AActor*,int cls,TArray<AActor*>* out) { for(auto* p:pings) if(p->IsA(cls)) out->push_back(p); }
     static inline APBGameState* state=nullptr;

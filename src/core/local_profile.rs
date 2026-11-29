@@ -20,6 +20,7 @@ pub(crate) mod legacy_client;
 
 const KIT: &[(&str, &[u8])] = &[
     ("party-lobby.cjs", include_bytes!("../../integrations/party-match/party-lobby.cjs")),
+    ("bot-mode-catalog.json", include_bytes!("../../integrations/native-menu/bot-mode-catalog.json")),
     ("legacy-client.cjs", include_bytes!("../../integrations/loadout/legacy-client.cjs")),
     ("legacy-client.patch", include_bytes!("../../integrations/loadout/legacy-client.patch")),
     (
@@ -348,6 +349,7 @@ fn menu_sha(app: &Path) -> Result<String> {
     let mut hash = Sha256::new();
     for name in [
         "native-menu.cjs",
+        "bot-mode-catalog.json",
         "legacy-client.cjs",
         "session-progress.cjs",
         "ready-room.cjs",

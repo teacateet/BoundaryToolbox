@@ -30,6 +30,7 @@ fn handshake(server: rustls::ServerConfig, client: rustls::ClientConfig) -> Resu
 }
 #[test]
 fn room_requires_both_the_host_identity_and_member_credential() -> Result<()> {
+    assert!(room_tls("room-one", None).is_err());
     let host = HostIdentity::generate()?;
     let server = || room_tls("room-one", Some(RoomIdentity::Host(host.clone()))).map(|v| v.0);
     let client = |password, pin| room_tls(password, Some(RoomIdentity::Guest(pin))).map(|v| v.1);
@@ -42,6 +43,9 @@ fn room_requires_both_the_host_identity_and_member_credential() -> Result<()> {
     assert!(verifier.verify_tls12_signature(b"fixture",&cert,&sig).is_err());
     assert!(verifier.verify_tls13_signature(b"fixture",&cert,&sig).is_err());
     assert!(handshake(server()?, client("room-two", host.fingerprint())?).is_err());
+    // 另一名成员持有正确房间凭据，不因此拥有房主的独立私钥。
+    let (member_endpoint, _) = room_tls("room-one", Some(RoomIdentity::Guest(host.fingerprint())))?;
+    assert!(handshake(member_endpoint, client("room-one", host.fingerprint())?).is_err());
     assert!(
         handshake(
             server()?,
@@ -62,6 +66,19 @@ fn room_requires_both_the_host_identity_and_member_credential() -> Result<()> {
             .is_err()
     );
     Ok(())
+}
+#[test]
+fn relay_pin_must_match_exactly_one_configured_endpoint() {
+    let relay = "tcp://relay.test:12345";
+    let other = "quic://relay.test:12345";
+    let selected = vec![relay.to_owned()];
+    let pin = "7a".repeat(32);
+    assert!(matches!(relay_cert_mode(&selected, None, None), Ok(CertValidationMode::Standard)));
+    assert!(matches!(relay_cert_mode(&selected, Some(relay), Some(&pin)), Ok(CertValidationMode::VerifyFingerprint(v)) if v == [0x7a;32]));
+    assert!(relay_cert_mode(&selected, None, Some(&pin)).is_err());
+    assert!(relay_cert_mode(&selected, Some(other), Some(&pin)).is_err());
+    assert!(relay_cert_mode(&[relay.into(), other.into()], Some(relay), Some(&pin)).is_err());
+    assert!(relay_cert_mode(&selected, Some(relay), Some("skip")).is_err());
 }
 #[test]
 fn revoke_waits_for_a_committed_write_and_old_grants_never_revive() -> Result<()> {
