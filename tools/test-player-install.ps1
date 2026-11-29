@@ -7,7 +7,7 @@ $run = Join-Path ([IO.Directory]::CreateDirectory($EvidenceRoot).FullName) ([gui
 $player = Join-Path $run 'unpacked'
 $target = Join-Path $run 'QA 游戏目录/ProjectBoundary/Binaries/Win64'
 $ship = 'ProjectBoundarySteam-Win64-Shipping.exe'
-$expected = '3aaabf448c401416333e9f670cfea6687ee2ec33dc09325cc8e0129f80a2879e'
+$expected = '80ce884079af7bf6f1b07d817c2b305ed0cc399ecd4a017de6a6568559960994'
 function Digest([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Check([bool]$condition, [string]$message) { if (!$condition) { throw $message } }
 function Install([string]$label, [bool]$success, [string]$message) {
@@ -38,7 +38,7 @@ Check (@(Get-ChildItem -LiteralPath $target -Force).Count -eq 1) 'Missing offlin
 Install 'corrupt-dependency' $false '离线组件 base.zip 校验失败'
 Check (@(Get-ChildItem -LiteralPath $target -Force).Count -eq 1) 'Corrupt offline component changed game directory'
 Copy-Item -LiteralPath $hold -Destination $part -Force
-Install 'fresh' $true 'live63 已就绪'
+Install 'fresh' $true 'live64 已就绪'
 Check (!(Test-Path -LiteralPath (Join-Path $player 'orbital_profile/downloads/community'))) 'Offline install created a download cache'
 Check ((Digest $dll) -eq $expected) 'Fresh install used the wrong component'
 $server = Join-Path $target 'BoundaryMetaServer-main'
@@ -68,7 +68,7 @@ $backups = @(Get-ChildItem -LiteralPath (Join-Path $target '.brt-payload-backups
 Check (($backups.Count -eq 1) -and ((Digest $backups[0].FullName) -eq $old) -and ((Digest $dll) -eq $expected)) 'Upgrade or backup verification failed'
 Install 'after-upgrade' $true '保持不变'
 $oldHashes = @{
-    live63=@($expected); live62=@('55b331ad9ef6bbea882cb99ac72eb6c1a35b497e000f950c5201d69f99267cfd'); live61=@('e326fb4b7914d18930c1e49235106189b40fedb2e46f112680bc45ac05df18f8'); live60=@('d0c3bc37db7e7ff45244e5357a2e2108d353eee991603e45c0a6aa7f9ef3ca5f'); live59=@('943bee937c6407a889c4c29c473ff8ad4a457262fafce79077013a8a42146b84'); live58=@('b890139bb0100dc74899613bdfc94c8e82c91e0f588bee3287b9e114095aa079'); live57=@('3e1c873d07110b464cd7fc6a720e449f93d7b57e1e8915970d4d6072babe6198'); live56=@('e64f587a19d20935de87619cea96fee3266b1cce5f398b48eda32890ae6ab03c'); live55=@('b1c2e4442adcb3c96f6ac321a722b33cf07fff8b890ee88760083c843ece2fe6'); live54=@('dacc2b0b8927096f3110370c185bffcd6236d81672459d6682414e0727f51669'); live53=@('bdb3cfcd7e9fb7c82ef89ca3ebbe6993cc5f3a763db9032587570656833dc29b'); live52=@('2cb2456cfba8a936212ac89e52e4c5c426bba295128e85f187a4b98e0b03b047'); live51=@('34ad2c934de604acb265a1ec2b513071dada7ba91d5859196dc1d4ce4dce97a5'); live50=@('7d1edf74c0868efa42a32505220c2169fd2081b17abaa9152acd4348adc19fe6'); live49=@('93f7caf065c04f98b2646e0633e16ff3243938eb692b4b52cd6cbbdc0723512c'); live48=@('97eb975377657151406c74ff9a7110ac613ad60402dac6ce76229e734bea7f4e'); live47=@('e4f480c54a6f792e1b40eb7e61b642c89e7e755d6b78c448b9a2ec042465c63c','882b0d50e80de5adcd6009153c7924d044bae9359aa0129b1d9cc5cf7ffd7967','97fee916b272158a83f7888b0bbd77550c337730d3be378f30d6e82b1d76c7d6','f5fb23005bdcb8a030fb01908e79e28d3cc76b83da55a4767467b8c9354d8720','64c18bfbc8f4b4649913d5798923bc064d1cf8dd2070dc3b4683ae40b377e4e6','4f70488812902f278091ee29ba7c1032cf1263dae1d4535eba2ddca69d762213')
+    live64=@($expected); live63=@('3aaabf448c401416333e9f670cfea6687ee2ec33dc09325cc8e0129f80a2879e'); live62=@('55b331ad9ef6bbea882cb99ac72eb6c1a35b497e000f950c5201d69f99267cfd'); live61=@('e326fb4b7914d18930c1e49235106189b40fedb2e46f112680bc45ac05df18f8'); live60=@('d0c3bc37db7e7ff45244e5357a2e2108d353eee991603e45c0a6aa7f9ef3ca5f'); live59=@('943bee937c6407a889c4c29c473ff8ad4a457262fafce79077013a8a42146b84'); live58=@('b890139bb0100dc74899613bdfc94c8e82c91e0f588bee3287b9e114095aa079'); live57=@('3e1c873d07110b464cd7fc6a720e449f93d7b57e1e8915970d4d6072babe6198'); live56=@('e64f587a19d20935de87619cea96fee3266b1cce5f398b48eda32890ae6ab03c'); live55=@('b1c2e4442adcb3c96f6ac321a722b33cf07fff8b890ee88760083c843ece2fe6'); live54=@('dacc2b0b8927096f3110370c185bffcd6236d81672459d6682414e0727f51669'); live53=@('bdb3cfcd7e9fb7c82ef89ca3ebbe6993cc5f3a763db9032587570656833dc29b'); live52=@('2cb2456cfba8a936212ac89e52e4c5c426bba295128e85f187a4b98e0b03b047'); live51=@('34ad2c934de604acb265a1ec2b513071dada7ba91d5859196dc1d4ce4dce97a5'); live50=@('7d1edf74c0868efa42a32505220c2169fd2081b17abaa9152acd4348adc19fe6'); live49=@('93f7caf065c04f98b2646e0633e16ff3243938eb692b4b52cd6cbbdc0723512c'); live48=@('97eb975377657151406c74ff9a7110ac613ad60402dac6ce76229e734bea7f4e'); live47=@('e4f480c54a6f792e1b40eb7e61b642c89e7e755d6b78c448b9a2ec042465c63c','882b0d50e80de5adcd6009153c7924d044bae9359aa0129b1d9cc5cf7ffd7967','97fee916b272158a83f7888b0bbd77550c337730d3be378f30d6e82b1d76c7d6','f5fb23005bdcb8a030fb01908e79e28d3cc76b83da55a4767467b8c9354d8720','64c18bfbc8f4b4649913d5798923bc064d1cf8dd2070dc3b4683ae40b377e4e6','4f70488812902f278091ee29ba7c1032cf1263dae1d4535eba2ddca69d762213')
     live46='99358bf3bf67d46095406ab72e0007b27d55529e6962f9b8eca37aa77d02222f'
     live45='aac377cf254d20793b165ba66213cc06caaf0dae300e22688b0c265fce9a3506'
     'live44-radar'='40780fd95da980868e15ba8f6af898206ea67f6d66561c3f29a7097ef7673104'
@@ -88,7 +88,7 @@ foreach ($previousPath in $PreviousPlayerArchive) {
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $dll, $true)
     } finally { $previous.Dispose() }
     $from = Digest $dll
-    if ($label -eq 'live63' -and $from -eq $expected) {
+    if ($label -eq 'live64' -and $from -eq $expected) {
         # 重新安装同一玩法组件不应替换 DLL 或生成备份。
         $beforeTime = (Get-Item -LiteralPath $dll).LastWriteTimeUtc
         Install "retain-player-$label-$($from.Substring(0,8))" $true '保持不变'

@@ -396,9 +396,8 @@ impl InstallerCore {
             }
             local_profile::ProfilePlan::Unsupported { reason } => {
                 let mut cmd = hidden_command(&files.node_exe);
-                cmd.current_dir(&files.server_dir)
-                    .arg(files.server_dir.join("index.js"))
-                    .env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
+                local_profile::profile_entry(&mut cmd, &files.server_dir)?;
+                cmd.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
                 let notice = format!("本次使用所选安装提供的档案服务，原版军械兼容补丁尚未适配此版本。{reason}");
                 self.log(&notice);
                 (cmd, Some(notice))
@@ -559,6 +558,8 @@ fn login_server_exit_hint(output: &str) -> &'static str {
     let lower = output.to_ascii_lowercase();
     if lower.contains("eaddrinuse") || output.contains("地址已在使用") {
         "原因：登录服务器需要的本地端口被占用。请在诊断页关闭占用 6969/8000/9000 的进程，或取消“仍然启动”。"
+    } else if lower.contains("eisdir") {
+        "原因：Node 将档案服务入口识别成了目录。请确认选中的是 Steam 游戏的 Win64 目录，并用当前版本重新安装社区环境。"
     } else if lower.contains("cannot find module") || lower.contains("module_not_found") {
         "原因：登录服务器依赖或源码缺失。请重新安装社区服文件。"
     } else if lower.contains("syntaxerror") {

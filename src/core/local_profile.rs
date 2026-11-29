@@ -141,6 +141,7 @@ const KIT: &[(&str, &[u8])] = &[
     ),
 ];
 const NODE_FLAG: &str = "--no-global-search-paths";
+const PROFILE_ENTRY: &str = "./index.js";
 const REPARSE_POINT: u32 = 0x400;
 static KIT_ID: LazyLock<String> = LazyLock::new(|| {
     let mut digest = Sha256::new();
@@ -169,8 +170,7 @@ pub(crate) struct ManagedProfile {
 impl ManagedProfile {
     pub(crate) fn command(&self, host_dir: &Path) -> Result<Command> {
         let mut cmd = local_node(&self.node_exe);
-        cmd.current_dir(&self.app_dir)
-            .arg(self.app_dir.join("index.js"));
+        profile_entry(&mut cmd, &self.app_dir)?;
         cmd.env("BRT_ARCHIVE_OWNER_HELPER", std::env::current_exe()?)
             .env("BRT_ARCHIVE_OWNER_GAME", &self.game_exe);
         configure_private_rooms(&mut cmd, host_dir)?;
@@ -219,6 +219,12 @@ fn local_node(exe: &Path) -> Command {
     }
     cmd.env("NO_PROXY", "*").arg(NODE_FLAG);
     cmd
+}
+
+pub(super) fn profile_entry(cmd: &mut Command, dir: &Path) -> Result<()> {
+    // Node 从指定工作目录解析固定入口，避免把 Windows 盘符和带空格的完整路径交给入口解析器。
+    cmd.current_dir(node_path(dir)?).arg(PROFILE_ENTRY);
+    Ok(())
 }
 
 fn ordinary_dir(path: &Path) -> Result<()> {
@@ -603,8 +609,7 @@ fn owned_app(
     let [_, option, script] = process.cmd() else {
         return None;
     };
-    let script = Path::new(script);
-    if option != NODE_FLAG || !script.is_absolute() {
+    if option != NODE_FLAG {
         return None;
     }
     let source = source.canonicalize().ok()?;
@@ -623,9 +628,8 @@ fn owned_app(
     ordinary_dir(&apps).ok()?;
     ordinary_dir(&app).ok()?;
     let entry = app.join("index.js");
-    if !same_path(&script.canonicalize().ok()?, &entry)
-        || !same_path(&process.cwd()?.canonicalize().ok()?, &app)
-    {
+    let cwd = process.cwd()?.canonicalize().ok()?;
+    if !profile_entry_matches(script, &cwd, &app) {
         return None;
     }
     if file_sha(&entry).ok()? != proof.entry_sha256
@@ -651,6 +655,23 @@ fn owned_app(
         return None;
     }
     Some(app)
+}
+
+fn profile_entry_matches(script: &std::ffi::OsStr, cwd: &Path, app: &Path) -> bool {
+    if !same_path(cwd, app) {
+        return false;
+    }
+    let entry = app.join("index.js");
+    let script = Path::new(script);
+    // 保留对仍在运行的旧版档案进程的识别；其他相对入口一律不认。
+    let actual = if script.as_os_str() == PROFILE_ENTRY {
+        cwd.join(PROFILE_ENTRY).canonicalize().ok()
+    } else if script.is_absolute() {
+        script.canonicalize().ok()
+    } else {
+        None
+    };
+    actual.is_some_and(|p| same_path(&p, &entry))
 }
 
 fn running_app_at(
@@ -732,6 +753,36 @@ pub(crate) fn running_managed_pid(
 mod tests {
     use super::{local_volume, loopback_owner};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn profile_entry_resolves_in_the_verified_directory_with_spaces() {
+        use std::ffi::OsStr;
+        use std::path::Path;
+        let dir = std::env::var_os("BRT_TEST_PROFILE_ROOT").map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir).join(format!("BRT 档案路径 {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let app = dir.canonicalize().unwrap();
+        let index = app.join("index.js");
+        std::fs::write(&index, "console.log('profile-entry-ok')").unwrap();
+        let mut command = super::local_node(Path::new("node.exe"));
+        super::profile_entry(&mut command, &app).unwrap();
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [OsStr::new(super::NODE_FLAG), OsStr::new("./index.js")]);
+        assert_eq!(command.get_current_dir().unwrap().canonicalize().unwrap(), app);
+        assert!(super::profile_entry_matches(OsStr::new("./index.js"), &app, &app));
+        assert!(super::profile_entry_matches(index.as_os_str(), &app, &app));
+        assert!(!super::profile_entry_matches(OsStr::new("../index.js"), &app, &app));
+        assert!(!super::profile_entry_matches(OsStr::new("G:"), &app, &app));
+        assert!(!super::profile_entry_matches(OsStr::new("./index.js"), app.parent().unwrap(), &app));
+        if let Some(node) = std::env::var_os("BRT_TEST_NODE") {
+            let mut command = super::local_node(Path::new(&node));
+            super::profile_entry(&mut command, &app).unwrap();
+            let output = command.stdout(std::process::Stdio::piped()).output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "profile-entry-ok");
+        }
+        std::fs::remove_file(&index).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     #[test]
     fn host_room_registration_only_reaches_managed_profile() {

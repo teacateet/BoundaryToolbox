@@ -13,6 +13,7 @@
 #include "BotProbeBoundary.hpp"
 #include "BotFlank.hpp"
 #include "BotAimCorrection.hpp"
+#include "PracticeRoster.hpp"
 
 namespace brt::bot_shoulder {
 using namespace SDK;
@@ -63,6 +64,9 @@ struct Seat {
     FVector reconGoal{};
     bool followingMark{};
     Identity patrolWaypoint{}, reportedModule{};
+    Time steeringAt{}, steeringUntil{};
+    FVector steering{};
+    bool practiceMoved{};
 };
 inline bool Valid(UObject* o) { return o && UKismetSystemLibrary::IsValid(o); }
 inline bool CanUse(APBLauncher* l) {
@@ -552,6 +556,53 @@ inline APBCharacter* UntreatedPatient(UWorld* world,APBCharacter* pawn,bool team
     }
     return choice.patient;
 }
+inline void PracticeSteer(APBAIController* ai, APBCharacter* pawn, const TArray<APBCapturableZoneV2*>& zones,
+                         Seat& slot, bool free, bool hasNavigation, Time now) {
+    if(!free || !Valid(ai->Blackboard) || ai->GetMoveStatus()!=EPathFollowingStatus::Idle ||
+        !Valid(pawn->PBPlayerState) || pawn->GetGameTimeSinceCreation()<1.f){slot.steeringUntil={};return;}
+    if(now<slot.steeringAt)return;
+    slot.steeringAt=now+std::chrono::milliseconds(650);
+    slot.steeringUntil={};
+    const auto from=pawn->K2_GetActorLocation();
+    const auto camp=pawn->PBPlayerState->GetCampID();
+    APBCapturableZoneV2* target=nullptr;
+    float best=1.e9f;
+    for(auto* zone:zones){
+        if(!Valid(zone) || !zone->bIsActived || zone->GetOccupationCampID()==camp)continue;
+        if(zone->IsPlayerIn(pawn->PBPlayerState))return;
+        const float distance=DistanceSq(from,zone->K2_GetActorLocation());
+        if(distance<best){target=zone;best=distance;}
+    }
+    if(!target)return;
+    const auto goal=target->K2_GetActorLocation();
+    if(best<=150.f*150.f || !brt::bot_pod::WorldPoint(goal.X,goal.Y,goal.Z))return;
+    if(hasNavigation &&
+        ai->MoveToLocation(goal,180,false,true,false,false,{},false)==EPathFollowingRequestResult::RequestSuccessful){
+        ai->Blackboard->SetValueAsVector(MoveGoal(),goal);
+        ai->Blackboard->SetValueAsBool(MoveReached(),false);
+        return;
+    }
+    // 无飞行导航的图仍可用实际角色移动靠近据点。只选无遮挡的短段，碰撞由原版处理。
+    const auto del=brt::bot_route::Vec{goal.X-from.X,goal.Y-from.Y,goal.Z-from.Z};
+    static const auto profile=brt::bot_birth::Name("BlockAll");
+    const float step=(std::min)(450.f,std::sqrt(best));
+    const auto forward=brt::bot_route::Unit(del);
+    const auto side=brt::bot_route::Unit(brt::bot_route::Cross(forward,std::abs(forward.z)<.85f?brt::bot_route::Vec{0,0,1}:brt::bot_route::Vec{0,1,0}));
+    const auto up=brt::bot_route::Cross(side,forward);
+    const brt::bot_route::Vec alternatives[]={forward,brt::bot_route::Plus(forward,side),brt::bot_route::Plus(forward,brt::bot_route::Scale(side,-1)),
+        brt::bot_route::Plus(forward,up),brt::bot_route::Plus(forward,brt::bot_route::Scale(up,-1)),side,brt::bot_route::Scale(side,-1),up,brt::bot_route::Scale(up,-1)};
+    for(auto ray:alternatives){
+        const auto dir=brt::bot_route::Unit(ray);
+        const FVector end{from.X+dir.x*step,from.Y+dir.y*step,from.Z+dir.z*step};
+        FHitResult hit{};TArray<AActor*> ignore{};
+        UKismetSystemLibrary::SphereTraceSingleByProfile(pawn,from,end,25,profile,false,ignore,EDrawDebugTrace::None,&hit,true,{},{},0);
+        if(hit.bBlockingHit || hit.bStartPenetrating)continue;
+        slot.steering={dir.x,dir.y,dir.z};slot.steeringUntil=now+std::chrono::milliseconds(850);
+        if(!slot.practiceMoved){slot.practiceMoved=true;ServerLog("[BRT-BOTS] practice objective fallback team="+std::to_string(BotTeam(ai)));}
+        return;
+    }
+}
+
 inline void Tick(UWorld* world) {
     static thread_local Time scan{};
     static thread_local Identity room{};
@@ -561,7 +612,20 @@ inline void Tick(UWorld* world) {
     static thread_local Time nextRoster{};
     static thread_local std::array<Time,2> nextTeamRecon{};
     static thread_local std::array<Flank,2> flanks{};
+    static thread_local bool practice=false;
+    static thread_local bool hasNavigation=false;
     const auto now = Clock::now();
+    if(practice && world && world->AuthorityGameMode && room==Id(world->AuthorityGameMode)){
+        auto* mode=static_cast<APBGameMode*>(world->AuthorityGameMode);
+        if(mode->IsRoundInProgress())for(const auto& seat:seats){
+            if(now>=seat.steeringUntil)continue;
+            auto* ai=static_cast<APBAIController*>(FWeakObjectPtr{seat.ai.index,seat.ai.serial}.Get());
+            auto* pawn=static_cast<APBCharacter*>(FWeakObjectPtr{seat.pawn.index,seat.pawn.serial}.Get());
+            if(ai && pawn && ai->Pawn==pawn && pawn->IsAlive() && !pawn->IsSnapping() &&
+               !pawn->IsFiring() && ai->GetMoveStatus()==EPathFollowingStatus::Idle)
+                pawn->AddMovementInput(seat.steering,1.f,false);
+        }
+    }
     if (now < scan || !world || !Valid(world->AuthorityGameMode) ||
         !world->AuthorityGameMode->IsA(APBGameMode::StaticClass())) return;
     scan = now + std::chrono::milliseconds(200);
@@ -570,7 +634,20 @@ inline void Tick(UWorld* world) {
     if (mode->BotControllers.Num() <= 0 || mode->BotControllers.Num() > int(seats.size())) return;
     const auto roomId = Id(mode);
     if (roomId.serial <= 0) return;
-    if (!(room == roomId)) { seats = {}; reserved={}; teamIds={-1,-1}; nextRoster={}; nextTeamRecon={}; flanks={}; room = roomId; }
+    if (!(room == roomId)) {
+        seats={}; reserved={}; teamIds={-1,-1}; nextRoster={}; nextTeamRecon={}; flanks={}; room=roomId;
+        const auto name=mode->Class->GetName();
+        practice=brt::bots::IsPracticeRoom(mode) && (name=="PBGameMode_Capture_BP_C" ||
+            name=="PBGameMode_Capture_PVE_BP_C" || name=="BP_PBGameMode_Hardcore_C" || name=="PBGameMode_Conquest_BP_C");
+        TArray<AActor*> navigation;
+        if(practice) UGameplayStatics::GetAllActorsOfClass(mode,AFlyingNavigationData::StaticClass(),&navigation);
+        hasNavigation=navigation.Num()>0;
+    }
+    TArray<APBCapturableZoneV2*> zones;
+    if(practice && mode->IsRoundInProgress()){
+        auto* manager=static_cast<UPBWorldManagerV2*>(USubsystemBlueprintLibrary::GetWorldSubsystem(mode,UPBWorldManagerV2::StaticClass()));
+        if(Valid(manager))zones=manager->GetCapturableZoneArray();
+    }
     const bool planRoster=now>=nextRoster;
     if(planRoster){
         nextRoster=now+std::chrono::seconds(1);
@@ -699,6 +776,7 @@ inline void Tick(UWorld* world) {
         }
         if(!flanking)ApproachMark(ai,pawn,*slot,mark,available,now);
         Maneuver(ai,pawn,*slot,aimed || gunBusy,now);
+        if(practice)PracticeSteer(ai,pawn,zones,*slot,available && !flanking && !mark && !damageAlert && !slot->hook.serial,hasNavigation,now);
         if (slot->held.serial) {
             if (now < slot->release) continue;
             for (auto* l : { vehicle->LeftLauncher, vehicle->RightLauncher })

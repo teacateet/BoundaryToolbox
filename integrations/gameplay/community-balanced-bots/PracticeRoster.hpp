@@ -6,12 +6,16 @@
 
 namespace brt::bots {
 // 仅显式指定的本机练习房；不改规则类、角色得分、回合目标或类默认对象。
-inline void PracticeRoster(SDK::APBGameMode* mode,bool friendly) {
-    using namespace SDK;
+inline bool IsPracticeRoom(const SDK::APBGameMode* mode) {
     char expected[96]{};
     const DWORD len=GetEnvironmentVariableA("BRT_PVE_EXPERIMENTAL_MODE",expected,sizeof(expected));
-    if(!len || len>=sizeof(expected) || !mode || mode->IsDefaultObject() || !mode->HasAuthority() ||
-       !PracticeMode(expected,mode->Class->GetName()))return;
+    return len && len<sizeof(expected) && mode && !mode->IsDefaultObject() && mode->HasAuthority() &&
+        PracticeMode(expected,mode->Class->GetName());
+}
+
+inline void PracticeRoster(SDK::APBGameMode* mode,bool friendly) {
+    using namespace SDK;
+    if(!IsPracticeRoom(mode))return;
     if(mode->TeamBotMaxNums.Num()>2 || mode->TeamBotNums.Num()>2 || !UC::FMemory::EngineRealloc){
         ServerLog("[BRT-BOTS] practice roster unavailable");return;
     }
@@ -30,8 +34,9 @@ inline void PracticeRoster(SDK::APBGameMode* mode,bool friendly) {
     mode->BotBackfillType=friendly?EPBBotBackfillType::FillWholeTeam:EPBBotBackfillType::Fixed;
     mode->bCanBotsJoinTeamContainsPlayers=friendly;
     mode->EnableBackfillPlayerIfBotsAlreadyInGame(true);
-    if(!(mode->BotBackfillTickInterval>0))mode->BotBackfillTickInterval=1.f;
-    if(mode->MaxBotBackfillNumPerTick<1)mode->MaxBotBackfillNumPerTick=1;
+    // 目标玩法会在开场几秒内检查双方。用原版补位一次填完，避免首批角色还未出生便判空队。
+    mode->BotBackfillTickInterval=0.25f;
+    mode->MaxBotBackfillNumPerTick=10;
     mode->bEnableBots=true;
     ServerLog(friendly?"[BRT-BOTS] practice roster configured friendly=5 enemy=5":
                        "[BRT-BOTS] practice roster configured friendly=0 enemy=5");

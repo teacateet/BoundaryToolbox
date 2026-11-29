@@ -45,6 +45,7 @@ const archiveLine = /^\[BRT-ARCHIVE\] event=[a-z-]{1,24}(?: [a-z-]{1,20}=[A-Za-z
 // 只转发玩法状态与数值；坐标、玩家标识和引擎附加文本不进入房间记录。
 const botObservations = [
   /^\[BRT-BOTS\] practice roster (?:configured friendly=[05] enemy=5|unavailable)$/,
+  /^\[BRT-BOTS\] practice objective fallback team=\d{1,3}$/,
   /^\[BRT-BOT-POD\] post-release id=(?:FORT_TAC-ADS|FIXER_TAC-MED|PROBE_MISSILE-HIVE|(?:PROBE_)?INFO-PROBE|(?:SNIPER_)?INFO-SNAPSHOT) side=[01] clip-before=\d{1,5} clip-min-observed=\d{1,5} clip-last=\d{1,5} samples=\d{1,5} elapsed-ms=\d{1,9}$/,
   /^\[BRT-BOT-POD\] deploy requested id=(?:FORT_TAC-ADS|FIXER_TAC-MED|(?:PROBE_)?INFO-PROBE|(?:SNIPER_)?INFO-SNAPSHOT)$/,
   /^\[BRT-BOT-POD\] mobility equipped=(?:grapple|boost|dash|other)$/,
