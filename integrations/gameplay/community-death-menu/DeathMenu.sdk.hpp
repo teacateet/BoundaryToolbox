@@ -577,7 +577,7 @@ inline RoomPlayer ResolveRoomPlayer(SDK::UWorld* world, SDK::UPBLocalPlayer* loc
     auto* gs = static_cast<APBGameState*>(base);
     if (!room.playWorld)
     {
-        if (!IsPveClass(UKismetSystemLibrary::GetPathName(gs->GameModeClass.Get()).ToString()))
+        if (!IsLocalBotClass(UKismetSystemLibrary::GetPathName(gs->GameModeClass.Get()).ToString()))
         {
             room = {};
             return {};

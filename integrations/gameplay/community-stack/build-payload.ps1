@@ -114,6 +114,7 @@ if ($IncludePveLayers -and $Version -eq 'main') { $ownerModules += 'community-ro
 if ($IncludePveLayers -and $Version -eq 'main') { $ownerModules += 'community-bot-actions' }
 if ($IncludeFirstLoadout -and $IncludePveLayers -and $Version -eq 'main') { $ownerModules += 'community-bot-mobility' }
 if ($IncludePveLayers -and $Version -eq 'main') { $ownerModules += 'community-postmatch' }
+if ($IncludeFirstLoadout -and $IncludePveLayers -and $Version -eq 'main') { $ownerModules += 'community-capture-sync' }
 if ($IncludeDevRig) { $ownerModules += 'dev-rig' }
 foreach ($ownerModule in $ownerModules) {
     $moduleDirectory = Join-Path $kits $ownerModule

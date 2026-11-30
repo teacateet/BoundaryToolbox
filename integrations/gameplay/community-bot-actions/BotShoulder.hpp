@@ -14,6 +14,7 @@
 #include "BotFlank.hpp"
 #include "BotAimCorrection.hpp"
 #include "PracticeRoster.hpp"
+#include "Airlock.hpp"
 
 namespace brt::bot_shoulder {
 using namespace SDK;
@@ -64,7 +65,7 @@ struct Seat {
     FVector reconGoal{};
     bool followingMark{};
     Identity patrolWaypoint{}, reportedModule{};
-    Time steeringAt{}, steeringUntil{};
+    Time steeringAt{}, steeringUntil{}, nextHatch{};
     FVector steering{};
     bool practiceMoved{};
 };
@@ -556,14 +557,50 @@ inline APBCharacter* UntreatedPatient(UWorld* world,APBCharacter* pawn,bool team
     }
     return choice.patient;
 }
+inline bool TryRouteHatch(APBCharacter* pawn, const FHitResult& hit, Seat& slot, Time now) {
+    if(now<slot.nextHatch || !hit.bBlockingHit)return false;
+    auto* actor=hit.Actor.Get();
+    if(!Valid(actor) || !actor->IsA(APBAirLockHatch::StaticClass()))return false;
+    auto* door=static_cast<APBAirLockHatch*>(actor);
+    if(door->bIsOpen || !Valid(door->AirLockCenter) ||
+       door->GetEventType()!=EPBInteractionEventType::OpenAirLockHatch || !door->IsValidInteractor(pawn))return false;
+    // 走原版的交互与气闸联锁；下一帧继续使用原航路，不对已开的门发送关闭操作。
+    slot.nextHatch=now+std::chrono::seconds(2);
+    pawn->ServerInteractWithScene(door,EPBInteractionEventType::OpenAirLockHatch,pawn->K2_GetActorLocation());
+    if(door->bIsOpen)ServerLog("[BRT-BOTS] opened route hatch "+door->GetName());
+    return door->bIsOpen;
+}
+
+inline FHitResult TraceRoute(APBCharacter* pawn, FVector from, FVector end) {
+    static const auto profile=brt::bot_birth::Name("BlockAll");
+    FHitResult hit{};TArray<AActor*> ignore{};
+    UKismetSystemLibrary::SphereTraceSingleByProfile(pawn,from,end,25,profile,false,ignore,EDrawDebugTrace::None,&hit,true,{},{},0);
+    return hit;
+}
+
+inline void MovingRouteHatch(APBAIController* ai, APBCharacter* pawn, Seat& slot, Time now) {
+    if(now<slot.nextHatch || pawn->IsSnapping() || ai->GetMoveStatus()!=EPathFollowingStatus::Moving ||
+       DistanceSq(pawn->GetVelocity(),{})>=175.f*175.f)return;
+    const auto from=pawn->K2_GetActorLocation();
+    const auto step=ai->GetImmediateMoveDestination();
+    if(brt::bot_pod::WorldPoint(step.X,step.Y,step.Z) && DistanceSq(from,step)>25.f*25.f){
+        const auto dir=brt::bot_route::Unit({step.X-from.X,step.Y-from.Y,step.Z-from.Z});
+        TryRouteHatch(pawn,TraceRoute(pawn,from,{from.X+dir.x*300,from.Y+dir.y*300,from.Z+dir.z*300}),slot,now);
+    }
+    slot.nextHatch=(std::max)(slot.nextHatch,now+std::chrono::milliseconds(650));
+}
+
 inline void PracticeSteer(APBAIController* ai, APBCharacter* pawn, const TArray<APBCapturableZoneV2*>& zones,
-                         Seat& slot, bool free, bool hasNavigation, Time now) {
-    if(!free || !Valid(ai->Blackboard) || ai->GetMoveStatus()!=EPathFollowingStatus::Idle ||
+                         Seat& slot, bool free, bool hasNavigation, bool usesHatches, Time now) {
+    if(!free || !Valid(ai->Blackboard) ||
         !Valid(pawn->PBPlayerState) || pawn->GetGameTimeSinceCreation()<1.f){slot.steeringUntil={};return;}
+    const auto status=ai->GetMoveStatus();
+    if(status!=EPathFollowingStatus::Idle)slot.steeringUntil={};
     if(now<slot.steeringAt)return;
     slot.steeringAt=now+std::chrono::milliseconds(650);
     slot.steeringUntil={};
     const auto from=pawn->K2_GetActorLocation();
+    if(status!=EPathFollowingStatus::Idle)return;
     const auto camp=pawn->PBPlayerState->GetCampID();
     APBCapturableZoneV2* target=nullptr;
     float best=1.e9f;
@@ -584,18 +621,17 @@ inline void PracticeSteer(APBAIController* ai, APBCharacter* pawn, const TArray<
     }
     // 无飞行导航的图仍可用实际角色移动靠近据点。只选无遮挡的短段，碰撞由原版处理。
     const auto del=brt::bot_route::Vec{goal.X-from.X,goal.Y-from.Y,goal.Z-from.Z};
-    static const auto profile=brt::bot_birth::Name("BlockAll");
     const float step=(std::min)(450.f,std::sqrt(best));
     const auto forward=brt::bot_route::Unit(del);
     const auto side=brt::bot_route::Unit(brt::bot_route::Cross(forward,std::abs(forward.z)<.85f?brt::bot_route::Vec{0,0,1}:brt::bot_route::Vec{0,1,0}));
     const auto up=brt::bot_route::Cross(side,forward);
     const brt::bot_route::Vec alternatives[]={forward,brt::bot_route::Plus(forward,side),brt::bot_route::Plus(forward,brt::bot_route::Scale(side,-1)),
         brt::bot_route::Plus(forward,up),brt::bot_route::Plus(forward,brt::bot_route::Scale(up,-1)),side,brt::bot_route::Scale(side,-1),up,brt::bot_route::Scale(up,-1)};
-    for(auto ray:alternatives){
-        const auto dir=brt::bot_route::Unit(ray);
+    for(size_t i=0;i<std::size(alternatives);++i){
+        const auto dir=brt::bot_route::Unit(alternatives[i]);
         const FVector end{from.X+dir.x*step,from.Y+dir.y*step,from.Z+dir.z*step};
-        FHitResult hit{};TArray<AActor*> ignore{};
-        UKismetSystemLibrary::SphereTraceSingleByProfile(pawn,from,end,25,profile,false,ignore,EDrawDebugTrace::None,&hit,true,{},{},0);
+        const auto hit=TraceRoute(pawn,from,end);
+        if(usesHatches && i==0 && TryRouteHatch(pawn,hit,slot,now))return;
         if(hit.bBlockingHit || hit.bStartPenetrating)continue;
         slot.steering={dir.x,dir.y,dir.z};slot.steeringUntil=now+std::chrono::milliseconds(850);
         if(!slot.practiceMoved){slot.practiceMoved=true;ServerLog("[BRT-BOTS] practice objective fallback team="+std::to_string(BotTeam(ai)));}
@@ -614,6 +650,7 @@ inline void Tick(UWorld* world) {
     static thread_local std::array<Flank,2> flanks{};
     static thread_local bool practice=false;
     static thread_local bool hasNavigation=false;
+    static thread_local bool usesHatches=false;
     const auto now = Clock::now();
     if(practice && world && world->AuthorityGameMode && room==Id(world->AuthorityGameMode)){
         auto* mode=static_cast<APBGameMode*>(world->AuthorityGameMode);
@@ -639,6 +676,7 @@ inline void Tick(UWorld* world) {
         const auto name=mode->Class->GetName();
         practice=brt::bots::IsPracticeRoom(mode) && (name=="PBGameMode_Capture_BP_C" ||
             name=="PBGameMode_Capture_PVE_BP_C" || name=="BP_PBGameMode_Hardcore_C" || name=="PBGameMode_Conquest_BP_C");
+        usesHatches=brt::airlock::LocalBotServer(world);
         TArray<AActor*> navigation;
         if(practice) UGameplayStatics::GetAllActorsOfClass(mode,AFlyingNavigationData::StaticClass(),&navigation);
         hasNavigation=navigation.Num()>0;
@@ -776,7 +814,9 @@ inline void Tick(UWorld* world) {
         }
         if(!flanking)ApproachMark(ai,pawn,*slot,mark,available,now);
         Maneuver(ai,pawn,*slot,aimed || gunBusy,now);
-        if(practice)PracticeSteer(ai,pawn,zones,*slot,available && !flanking && !mark && !damageAlert && !slot->hook.serial,hasNavigation,now);
+        if(usesHatches && available && !slot->hook.serial && mode->IsRoundInProgress())
+            MovingRouteHatch(ai,pawn,*slot,now);
+        if(practice)PracticeSteer(ai,pawn,zones,*slot,available && !flanking && !mark && !damageAlert && !slot->hook.serial,hasNavigation,usesHatches,now);
         if (slot->held.serial) {
             if (now < slot->release) continue;
             for (auto* l : { vehicle->LeftLauncher, vehicle->RightLauncher })

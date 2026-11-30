@@ -23,7 +23,7 @@ inline void Confirm(Pending& p, APBPlayerState& state, FName role) {
     auto* world = UWorld::GetWorld();
     auto* gm = world ? world->AuthorityGameMode : nullptr;
     if (!gm || !gm->IsA(APBGameMode::StaticClass()) ||
-        !BrtDeathMenu::IsPveClass(UKismetSystemLibrary::GetPathName(gm->Class).ToString())) { p = {}; return; }
+        !BrtDeathMenu::IsLocalBotClass(UKismetSystemLibrary::GetPathName(gm->Class).ToString())) { p = {}; return; }
     if (p.world == world && p.role == role && p.deaths == state.GetDeaths()) return;
     const auto now = Clock::now();
     p = {world, static_cast<APBGameMode*>(gm), role, state.GetDeaths(), now + std::chrono::seconds(8),

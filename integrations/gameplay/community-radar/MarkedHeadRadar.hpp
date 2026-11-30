@@ -27,11 +27,7 @@ inline void NoteLocalTravel(UWorld* world, UPBLocalPlayer* local, std::string_vi
 
 inline bool ExtraBotMode(std::string_view name)
 {
-    return name == "PBGameMode_Capture_PVE_BP_C" || name == "PBGameMode_Capture_BP_C" ||
-        name == "PBGameMode_Rush_BP_C" || name == "PBGameMode_Purge_BP_C" ||
-        name == "PBGameMode_CapFlag_BP_C" || name == "PBGameMode_Conquest_BP_C" ||
-        name == "PBGameMode_NavalBoardingRush_BP_C" || name == "BP_PBGameMode_GoldenGunRush_C" ||
-        name == "BP_PBGameMode_Hardcore_C";
+    return BrtDeathMenu::IsExperimentalBotMode(name);
 }
 
 inline bool VisibleIndicator(UPBIndicator* head, UPBMarkableComponent* key, APlayerController* viewer)
@@ -65,14 +61,17 @@ inline const Info* Lookup(const TMap<UPBMarkableComponent*,Info>& source, UPBMar
 inline bool CurrentLocalRoom(APBCharacter* owner, AGameStateBase* state)
 {
     auto* world = UWorld::GetWorld();
-    if (!world || world->GameState != state) return false;
+    if (!owner || !state || !world || world->GameState != state || !state->GameModeClass.Get()) return false;
     auto* server = world->NetDriver ? world->NetDriver->ServerConnection : nullptr;
     auto* pc = owner->GetController();
     if (!server || !pc || !pc->IsA(APBPlayerController::StaticClass()) ||
         (server->PlayerController != pc && server->OwningActor != pc)) return false;
     auto* local = static_cast<APBPlayerController*>(pc)->Player;
     if (!extraRoom.Check(world,world->OwningGameInstance,local,server,Clock::now())) return false;
-    if (!extraRoom.playWorld) extraRoom.Bind(world,server,state->GameModeClass.Get());
+    if (!extraRoom.playWorld) {
+        if (!BrtDeathMenu::IsLocalBotClass(UKismetSystemLibrary::GetPathName(state->GameModeClass.Get()).ToString())) return false;
+        extraRoom.Bind(world,server,state->GameModeClass.Get());
+    }
     return extraRoom.modeClass == state->GameModeClass.Get();
 }
 

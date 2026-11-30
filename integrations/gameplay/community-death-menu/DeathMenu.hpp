@@ -45,6 +45,27 @@ inline bool IsPveClass(std::string_view path)
         || path == "/Game/Online/GameMode/BP_PBGameMode_Rush_PVE_Hard.BP_PBGameMode_Rush_PVE_Hard_C";
 }
 
+inline constexpr bool IsExperimentalBotMode(std::string_view name)
+{
+    for (auto mode : {"PBGameMode_Capture_PVE_BP_C", "PBGameMode_Capture_BP_C", "PBGameMode_Rush_BP_C",
+                      "PBGameMode_Purge_BP_C", "PBGameMode_CapFlag_BP_C", "PBGameMode_Conquest_BP_C",
+                      "PBGameMode_NavalBoardingRush_BP_C", "BP_PBGameMode_GoldenGunRush_C", "BP_PBGameMode_Hardcore_C"})
+        if (name == mode) return true;
+    return false;
+}
+
+inline bool IsLocalBotClass(std::string_view path)
+{
+    if (IsPveClass(path)) return true;
+    constexpr std::string_view prefix = "/Game/Online/GameMode/";
+    if (!path.starts_with(prefix)) return false;
+    path.remove_prefix(prefix.size());
+    const auto dot = path.find('.');
+    if (dot == path.npos) return false;
+    const auto name = path.substr(dot + 1);
+    return IsExperimentalBotMode(name) && path.substr(0, dot) == name.substr(0, name.size() - 2);
+}
+
 // 只在本次本机切图后绑定新的玩法世界。旧世界、断线和后续切图均不能继承资格。
 struct Room
 {
