@@ -1,6 +1,15 @@
 # Boundary Resurrection Toolkit 工作日志
 
+## 2026-12-01｜19.20.66 旧社区玩法组件切换
+
+- **本地候选，未发布**：[19.20.66 Windows x64 ZIP](E:/BRT-payload-switch-qa-20261201/player/BRT-19.20.66-preview-win64.zip) · [更新与回退说明](BRT-19.20.66.md)。沿用 live67；ZIP 的 SHA-256 为 9dfea0e7896d96ceabbd70b241778a23d347b9891c7085e725abf582d9ef44cb，包内清单覆盖并验证了 47 项。
+- **原因与修复**：19.20.65 对未知 Payload.dll 直接拒绝。新版在 Steam 本体和随包 DLL 校验后显示「备份并切换」；取消不写游戏目录。确认绑定原文件 SHA-256，重新检查整套随包依赖与实际运行文件；若 dxgi.dll 等另有冲突则停止、不覆盖。成功时备份原件并显示 Win64 内的备份路径，日志记录完整位置。
+- **验收范围**：旧包、成品 ZIP、Slint 按钮回调均使用隔离目录和 Steam Build 14530908 游戏 EXE 副本。验证取消不改目录、部分和完整安装均可切换、备份失败回滚补齐文件、重复安装不重复备份、单独副本恢复旧 DLL、保留配装和已有房间配置。Rust 全套 102 通过、9 按条件跳过、2 项失败与 19.20.64 联机页基线相同；新增离屏确认测试单独通过。未获取反馈玩家的实际 DLL，未验证游戏登录或其他社区的整套环境。
+- **证据**：[旧版复现](E:/BRT-payload-switch-qa-20261201/baseline.json) · [安装回归](E:/BRT-payload-switch-qa-20261201/install.log) · [界面回归](E:/BRT-payload-switch-qa-20261201/ui-switch-final.log) · [打包校验](E:/BRT-payload-switch-qa-20261201/package-receipt.json)。
+
 ## 2026-12-01｜19.20.65 安装修复与登录诊断
+
+已在 [GitHub Releases](https://github.com/teacateet/BoundaryToolbox/releases/tag/v19.20.65) 公开发布预览版。公开标签的源码树与验收提交一致；公开 API 返回的 ZIP 大小和 SHA-256 与本地包一致，免登录下载抽查首尾各 64 KiB 完全相同。发布回执和抽查记录位于 `E:/BRT-install-repair-qa-20261201/public-release/`。
 
 有玩家在 Steam 重装和验证后仍收到 `project_rebound_version.txt` 版本冲突，随后启动报缺少 `BoundaryMetaServer-main` 和 `nodejs/node.exe`。用 19.20.64 正式 ZIP、Build 14530908 零售 EXE 和不同文本版本标记在隔离目录复现：校验在发布文件前中止，Node 和档案目录均未生成。19.20.65 保留旧标记原字节，在相同布局补齐 944 个文件；Node 24.22.3 可加载三项档案依赖。不同的 `dxgi.dll`、未知 Payload、损坏离线包和不支持的 Steam 版本仍拒绝，不改原文件。19.20.61、19.20.64 升级路径验证保留配装和房间配置。
 

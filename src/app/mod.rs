@@ -147,6 +147,7 @@ enum AppMessage {
     PublicRows(PathBuf, Result<Vec<crate::steam_directory::Room>, String>),
     RoomCounts { target: PathBuf, hosted: Option<(PathBuf, u16)>, host: Option<u8>, client: Option<u8> },
     InstallProgress(InstallProgress),
+    InstallPayloadConflict { target: PathBuf, sha256: String },
     ActionFinished {
         title: String,
         status: String,
@@ -168,6 +169,7 @@ enum AppMessage {
 /// 自定义应用内弹窗背后等待执行的动作。
 enum PendingDialogAction {
     None,
+    SwitchInstallPayload { target: PathBuf, sha256: String },
     LaunchWithConflicts {
         target: PathBuf,
         mode: LaunchMode,

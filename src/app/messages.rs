@@ -42,6 +42,16 @@ impl AppController {
                     self.ui.set_install_progress_title(title.into());
                     self.set_install_progress_detail_text(&detail);
                 }
+                AppMessage::InstallPayloadConflict { target, sha256 } => {
+                    self.ui.set_busy(false);
+                    self.ui.set_install_progress_visible(false);
+                    let cancelled = self.install_cancel.take().is_some_and(|token| token.is_cancelled());
+                    if cancelled {
+                        self.ui.set_status_text(self.localize_action_status("已取消").into());
+                    } else {
+                        self.show_payload_switch_dialog(target, sha256);
+                    }
+                }
                 AppMessage::PortRows(rows) => self.update_port_rows(rows),
                 AppMessage::RoomCounts {target, hosted, host, client} => {
                     self.reading_room_counts = false;

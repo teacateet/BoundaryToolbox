@@ -413,3 +413,75 @@ fn workbench_snapshots_and_navigation() -> Result<()> {
     ui.hide()?;
     Ok(())
 }
+
+
+#[test]
+#[ignore = "requires the extracted player package and a copy of the retail EXE"]
+fn offscreen_payload_switch_requires_explicit_confirmation() -> Result<()> {
+    let bundle = PathBuf::from(std::env::var_os("BOUNDARY_QA_BUNDLE_DIR")
+        .ok_or_else(|| anyhow::anyhow!("Missing BOUNDARY_QA_BUNDLE_DIR"))?);
+    let retail = PathBuf::from(std::env::var_os("BOUNDARY_QA_WIN64")
+        .ok_or_else(|| anyhow::anyhow!("Missing BOUNDARY_QA_WIN64"))?);
+    let root = std::env::temp_dir().join(format!("brt-switch-ui-{}", uuid::Uuid::new_v4()));
+    let target = root.join("ProjectBoundary/Binaries/Win64");
+    fs::create_dir_all(&target)?;
+    fs::copy(retail.join(core::GAME_EXE), target.join(core::GAME_EXE))?;
+    let payload = target.join("Payload.dll");
+    fs::write(&payload, b"QA unknown component")?;
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone())))?;
+    let ui = AppWindow::new()?;
+    let controller = AppController::new(ui.clone_strong())?;
+    {
+        let mut c = controller.borrow_mut();
+        c.stop_background.store(true, Ordering::Relaxed);
+        let installer = Arc::make_mut(&mut c.core);
+        installer.runtime_dir = bundle.clone();
+        installer.installer_home = root.join("profile");
+        c.app_prefs.language = i18n::LANGUAGE_ZH;
+        c.sync_slint_language(i18n::LANGUAGE_ZH);
+        c.set_current_target(Some(target.clone()), "QA");
+    }
+    AppController::bind_callbacks(&controller);
+    ui.show()?;
+    let wait = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        while ui.get_busy() {
+            assert!(std::time::Instant::now() < deadline, "Install worker timed out");
+            controller.borrow_mut().drain_messages();
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    for cancel in [true, false] {
+        ui.invoke_install_clicked();
+        wait();
+        assert!(ui.get_show_app_dialog() && ui.get_app_dialog_confirm(), "{}", ui.get_app_dialog_text());
+        assert!(!ui.get_install_progress_visible());
+        assert_eq!(ui.get_app_dialog_primary_text(), "备份并切换");
+        assert_eq!(ui.get_app_dialog_secondary_text(), "取消");
+        assert!(ui.get_app_dialog_text().contains(".brt-payload-backups"));
+        frame(&window, 980, 600);
+        assert_eq!(fs::read(&payload)?, b"QA unknown component");
+        assert_eq!(fs::read_dir(&target)?.count(), 2);
+        if cancel {
+            ui.invoke_app_dialog_secondary();
+            assert!(!ui.get_show_app_dialog() && !ui.get_busy());
+            assert_eq!(fs::read_dir(&target)?.count(), 2);
+        } else {
+            ui.invoke_app_dialog_primary();
+            assert!(!ui.get_show_app_dialog() && ui.get_busy());
+            wait();
+        }
+    }
+    assert!(!ui.get_app_dialog_error(), "{}", ui.get_app_dialog_text());
+    assert_eq!(ui.get_install_progress_percent(), "100%");
+    assert!(ui.get_install_progress_detail().contains(".brt-payload-backups"));
+    assert_eq!(fs::read(&payload)?, fs::read(bundle.join("components/gameplay/live67/Payload.dll"))?);
+    let backups = fs::read_dir(target.join(".brt-payload-backups"))?
+        .collect::<std::io::Result<Vec<_>>>()?;
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read(backups[0].path().join("Payload.dll"))?, b"QA unknown component");
+    ui.hide()?;
+    Ok(())
+}

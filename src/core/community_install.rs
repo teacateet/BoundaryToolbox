@@ -3,7 +3,7 @@ use super::{
     InstallCancelToken, InstallProgress, InstallerCore, ProgressReporter,
     pathing::validate_win64_path,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -38,6 +38,19 @@ const REQUIRED: &[&str] = &[
 ];
 
 const OFFLINE_PINS: &str = include_str!("../../tools/offline-components.sha256");
+
+#[derive(Debug)]
+pub(crate) struct PayloadSwitchRequired {
+    pub(crate) sha256: String,
+}
+
+impl std::fmt::Display for PayloadSwitchRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "发现未知的 Payload.dll，已保留原文件。请在 BRT 中确认「备份并切换」。SHA-256: {}", self.sha256)
+    }
+}
+
+impl std::error::Error for PayloadSwitchRequired {}
 
 fn check(cancel: &InstallCancelToken) -> Result<()> {
     ensure!(!cancel.is_cancelled(), "安装已取消");
@@ -104,7 +117,8 @@ mod tests {
                 &src,
                 &dst,
                 &["dir/first".into(), "Payload.dll".into()],
-                &InstallCancelToken::new()
+                &InstallCancelToken::new(),
+                || Ok(())
             )
             .is_err()
         );
@@ -135,7 +149,7 @@ mod tests {
         );
         core.installer_home = qa.join("community-install-cache");
         let progress: ProgressReporter = Arc::new(|_| {});
-        let first = core.install_community(&dst, progress.clone(), InstallCancelToken::new())?;
+        let first = core.install_community(&dst, progress.clone(), InstallCancelToken::new(), None)?;
         assert!(first.contains("已补齐"));
         assert_eq!(hash(&dst.join("Payload.dll"))?, live47::SHA);
         let files = crate::core::process::launch_files(&dst);
@@ -155,7 +169,7 @@ mod tests {
             "新安装档案未被 BRT 识别"
         );
         assert_eq!(hash(&game)?, hash(&dst.join(crate::core::GAME_EXE))?);
-        let again = core.install_community(&dst, progress, InstallCancelToken::new())?;
+        let again = core.install_community(&dst, progress, InstallCancelToken::new(), None)?;
         assert!(again.contains("保持不变"));
         println!(
             "{first} Node {}；二次安装未覆盖。证据目录 {}",
@@ -332,14 +346,15 @@ fn ensure_parents(path: &Path, created: &mut Vec<PathBuf>) -> Result<()> {
     created.push(path.to_path_buf());
     Ok(())
 }
-fn publish(
+fn publish<T>(
     stage: &Path,
     target: &Path,
     files: &[PathBuf],
     cancel: &InstallCancelToken,
-) -> Result<()> {
+    finish: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     let (mut made, mut dirs) = (Vec::new(), Vec::new());
-    let result = (|| -> Result<()> {
+    let result = (|| {
         for rel in files {
             check(cancel)?;
             let dest = target.join(rel);
@@ -349,7 +364,8 @@ fn publish(
             made.push(dest);
             io::copy(&mut source, &mut out)?;
         }
-        Ok(())
+        check(cancel)?;
+        finish()
     })();
     if result.is_err() {
         for path in made.iter().rev() {
@@ -368,6 +384,7 @@ impl InstallerCore {
         target: &Path,
         progress: ProgressReporter,
         cancel: InstallCancelToken,
+        confirmed_payload_sha256: Option<&str>,
     ) -> Result<String> {
         validate_win64_path(target)?;
         self.log(format!("[INSTALL] 检查游戏安装：{}", target.display()));
@@ -378,10 +395,25 @@ impl InstallerCore {
         check(&cancel)?;
         let bundled = live47::validated_bundle(&self.runtime_dir, target)?;
         let payload = live47::inspect(target)?;
-        if present(target) {
+        if let Some(expected) = confirmed_payload_sha256 {
+            ensure!(payload.as_deref() == Some(expected),
+                "待切换的 Payload.dll 已发生变化，已保留原文件。请重新点「安装社区环境」。");
+        }
+        let switching = payload.as_deref().is_some_and(|sha| !live47::is_known(sha));
+        if switching {
+            let sha256 = payload.as_deref().unwrap();
+            if confirmed_payload_sha256.is_none() {
+                self.log(format!("[INSTALL] 未识别 Payload.dll，等待玩家确认。SHA-256: {sha256}"));
+                return Err(PayloadSwitchRequired { sha256: sha256.to_owned() }.into());
+            }
+            live47::ensure_stopped()?;
+            self.log(format!("[INSTALL] 玩家已确认切换，开始校验其他组件。原 Payload.dll SHA-256: {sha256}"));
+        }
+        // 第三方组件切换即使目录齐全，也必须走完整的离线校验。
+        if !switching && present(target) {
             self.log("[INSTALL] 所需基础组件已存在，检查玩法组件版本。");
-            let changed = live47::finish(target, &bundled, &payload)?;
-            let message = if changed {
+            let backup = live47::finish(target, &bundled, payload.as_deref())?;
+            let message = if backup.is_some() {
                 "已更新本地人机玩法至 live67，已备份旧组件并保留玩家配装。".into()
             } else { "已安装 live67；当前组件和玩家配装保持不变。".into() };
             return Ok(obsolete::finish(message, target, &self.runtime_dir, &bundled));
@@ -422,17 +454,22 @@ impl InstallerCore {
             }
             check(&cancel)?;
             notify(0.90, "安装社区组件", "仅补齐缺失文件，保留现有房间配置。");
-            publish(&stage, target, &add, &cancel)?;
+            let backup = publish(&stage, target, &add, &cancel, || {
+                ensure!(present(target), "安装目录的文件在操作期间发生变化，请重新检查");
+                live47::finish(target, &bundled, payload.as_deref())
+            })?;
             self.log(format!("[INSTALL] 已补齐 {} 个社区组件文件。", add.len()));
-            live47::finish(target, &bundled, &payload)?;
-            if !present(target) {
-                bail!("安装目录的文件在操作期间发生变化，请重新检查");
-            }
             notify(1.0, "安装完成", "ProjectRebound V0.8.4 · BRT live67");
-            Ok(obsolete::finish(format!(
+            let mut message = format!(
                 "社区环境安装完成：已补齐 {} 个文件，live67 已就绪。现在可以进入原版大厅。",
                 add.len()
-            ), target, &self.runtime_dir, &bundled))
+            );
+            if let Some(backup) = backup.filter(|_| switching) {
+                let relative = backup.strip_prefix(target).unwrap_or(&backup);
+                self.log(format!("[INSTALL] 旧 Payload.dll 已备份并校验：{}", backup.display()));
+                message.push_str(&format!("\n旧 Payload.dll 备份（Win64 内）：{}", relative.display()));
+            }
+            Ok(obsolete::finish(message, target, &self.runtime_dir, &bundled))
         })();
         let _ = fs::remove_dir_all(&stage);
         result

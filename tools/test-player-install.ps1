@@ -10,16 +10,19 @@ $ship = 'ProjectBoundarySteam-Win64-Shipping.exe'
 $expected = '89a542afa5a37399a44da96fe3a8b3313aec6e1c8bd2bffcf1f98b124c9cc7c3'
 function Digest([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Check([bool]$condition, [string]$message) { if (!$condition) { throw $message } }
-function Install([string]$label, [bool]$success, [string]$message) {
+function Install([string]$label, [bool]$success, [string]$message, [string]$confirmedSha) {
     $stdout = Join-Path $run "$label.out"
     $stderr = Join-Path $run "$label.err"
     $noUpstream=@{HTTPS_PROXY='http://127.0.0.1:1';HTTP_PROXY='http://127.0.0.1:1';ALL_PROXY='http://127.0.0.1:1';NO_PROXY=''}
-    $proc = Start-Process -FilePath (Join-Path $player 'BRT.exe') -ArgumentList @('--install-community', ('"' + $target + '"')) -WorkingDirectory $player -Environment $noUpstream -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    $arguments = @('--install-community', ('"' + $target + '"'))
+    if ($confirmedSha) { $arguments += @('--replace-payload-sha256', $confirmedSha) }
+    $proc = Start-Process -FilePath (Join-Path $player 'BRT.exe') -ArgumentList $arguments -WorkingDirectory $player -Environment $noUpstream -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     if (!$proc.WaitForExit(720000)) { $proc.Kill(); throw "Installer timeout: $label" }
     $output = [IO.File]::ReadAllText($stdout) + [IO.File]::ReadAllText($stderr)
     Check (($proc.ExitCode -eq 0) -eq $success) "Unexpected installer exit: $label $output"
     Check ($output.Contains($message)) "Missing installer result: $label $output"
-    Write-Output "$label : $($output.Trim())"
+    Write-Output "$label [exit=$($proc.ExitCode)] : BRT.exe $($arguments -join ' ')"
+    Write-Output $output.Trim()
 }
 [void][IO.Directory]::CreateDirectory($target)
 [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $Archive).Path, $player)
@@ -106,6 +109,33 @@ foreach ($previousPath in $PreviousPlayerArchive) {
 $unknown = Digest $dll
 Install 'unknown' $false '已保留原文件'
 Check ((Digest $dll) -eq $unknown) 'An unknown component was overwritten'
+Install 'stale-confirmation' $false '已发生变化' $old
+Check ((Digest $dll) -eq $unknown) 'Stale confirmation overwrote Payload.dll'
+$dxgi = Join-Path $target 'dxgi.dll'
+$expectedDxgi = [IO.File]::ReadAllBytes($dxgi)
+[IO.File]::WriteAllText($dxgi, 'QA incompatible loader in a complete installation')
+$conflictHash = Digest $dxgi
+Install 'complete-with-conflicting-loader' $false '已保留原件：dxgi.dll' $unknown
+Check (((Digest $dxgi) -eq $conflictHash) -and ((Digest $dll) -eq $unknown)) 'Switch ignored the loader conflict'
+[IO.File]::WriteAllBytes($dxgi, $expectedDxgi)
+$beforeCount = $backups.Count
+Install 'switch-complete' $true '旧 Payload.dll 备份' $unknown
+$backups = @(Get-ChildItem -LiteralPath (Join-Path $target '.brt-payload-backups') -Filter Payload.dll -Recurse -File)
+$original = @($backups | Where-Object { (Digest $_.FullName) -eq $unknown })
+Check (($original.Count -eq 1) -and ($backups.Count -eq ($beforeCount + 1)) -and ((Digest $dll) -eq $expected)) 'New or original payload did not pass verification'
+Install 'repeat-after-switch' $true '保持不变'
+Check (@(Get-ChildItem -LiteralPath (Join-Path $target '.brt-payload-backups') -Filter Payload.dll -Recurse -File).Count -eq $backups.Count) 'Repeat made a new backup'
+
+# 在独立副本验证指南中的回退，不碰候选成品、安装夹具或 Steam。
+$restored = Join-Path $run 'restore-copy/Win64'
+[void][IO.Directory]::CreateDirectory($restored)
+$restoreDll = Join-Path $restored 'Payload.dll'
+$savedBrt = Join-Path $run 'restore-copy/BRT-Payload.saved'
+Copy-Item -LiteralPath $dll -Destination $restoreDll
+Move-Item -LiteralPath $restoreDll -Destination $savedBrt
+Copy-Item -LiteralPath $original[0].FullName -Destination $restoreDll
+Check (((Digest $restoreDll) -eq $unknown) -and ((Digest $savedBrt) -eq $expected) -and ((Digest $dll) -eq $expected)) 'Restore verification failed'
+Write-Output "restore-copy : SHA-256 $(Digest $restoreDll); previous live67 $(Digest $savedBrt)"
 Check (((Digest $profile) -eq $profileHash) -and ((Digest $config) -eq $configHash) -and ((Digest (Join-Path $target $ship)) -eq $gameHash)) 'User data, room config, or game binary changed'
 $target = Join-Path $run 'unsupported/ProjectBoundary/Binaries/Win64'
 [void][IO.Directory]::CreateDirectory($target)
@@ -131,6 +161,21 @@ try {
     Check ($LASTEXITCODE -eq 0) 'Repaired server dependencies are not usable'
 } finally { Pop-Location }
 Install 'repeat-after-repair' $true '保持不变'
+$target = Join-Path $run 'QA 第三方社区组件/ProjectBoundary/Binaries/Win64'
+[void][IO.Directory]::CreateDirectory($target)
+Copy-Item -LiteralPath (Join-Path $RetailWin64 $ship) -Destination (Join-Path $target $ship)
+$dll = Join-Path $target 'Payload.dll'
+[IO.File]::WriteAllText($dll, 'qa unknown component')
+$badBackup = Join-Path $target '.brt-payload-backups'
+[IO.File]::WriteAllText($badBackup, 'QA backup path is already a regular file')
+$badBackupHash = Digest $badBackup
+Install 'cannot-back-up' $false '备份目录无效' $unknown
+Check (((Digest $dll) -eq $unknown) -and ((Digest $badBackup) -eq $badBackupHash) -and (@(Get-ChildItem -LiteralPath $target -Force).Count -eq 3)) 'A failed backup changed the partial game directory'
+Remove-Item -LiteralPath $badBackup
+Install 'switch-partial' $true '旧 Payload.dll 备份' $unknown
+$original = @(Get-ChildItem -LiteralPath (Join-Path $target '.brt-payload-backups') -Filter Payload.dll -Recurse -File)
+Check (($original.Count -eq 1) -and ((Digest $original[0].FullName) -eq $unknown) -and ((Digest $dll) -eq $expected)) 'Partial switch installed or retained the wrong bytes'
+Check (Test-Path -LiteralPath (Join-Path $target 'nodejs/node.exe') -PathType Leaf) 'Partial switch did not install Node'
 $target = Join-Path $run 'QA 非标社区 DLL/ProjectBoundary/Binaries/Win64'
 [void][IO.Directory]::CreateDirectory($target)
 Copy-Item -LiteralPath (Join-Path $RetailWin64 $ship) -Destination (Join-Path $target $ship)

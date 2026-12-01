@@ -91,20 +91,26 @@ pub(super) fn inspect(target: &Path) -> Result<Option<String>> {
         other => other?,
     };
     ensure!(!linked(&meta) && meta.is_file(), "玩法组件路径无效");
-    let h = hash(&dest)?;
-    ensure!(h == SHA || UPGRADABLE.contains(&h.as_str()),
-        "现有 Payload.dll 并非受支持的社区版本，已保留原文件");
-    Ok(Some(h))
+    Ok(Some(hash(&dest)?))
 }
 
-// 新装由 publish 创建文件；覆盖已识别旧版时让 Windows 原子替换并保留原件。
-pub(super) fn finish(target: &Path, bundled: &Path, before: &Option<String>) -> Result<bool> {
-    let dest = target.join("Payload.dll");
-    let current = inspect(target)?.context("玩法组件缺失")?;
-    if current == SHA { return Ok(false); }
-    ensure!(before.as_deref() == Some(current.as_str()), "安装期间原组件被更改");
+pub(super) fn is_known(digest: &str) -> bool {
+    digest == SHA || UPGRADABLE.contains(&digest)
+}
+
+pub(super) fn ensure_stopped() -> Result<()> {
     ensure!(crate::core::process::runtime_image_pids(&[crate::core::GAME_EXE, "ProjectReboundServerLauncher.exe"]).is_empty(),
         "请先关闭游戏和专服，再点安装社区环境");
+    Ok(())
+}
+
+// 新装由 publish 创建文件；替换现有组件时保留逐字节校验的原件。
+pub(super) fn finish(target: &Path, bundled: &Path, before: Option<&str>) -> Result<Option<PathBuf>> {
+    let dest = target.join("Payload.dll");
+    let current = inspect(target)?.context("玩法组件缺失")?;
+    ensure!(current == before.unwrap_or(SHA), "安装期间原组件被更改");
+    if current == SHA { return Ok(None); }
+    ensure_stopped()?;
     let backups = target.join(".brt-payload-backups");
     if !backups.try_exists()? { fs::create_dir(&backups)?; }
     ensure!(!linked(&fs::symlink_metadata(&backups)?) && backups.is_dir(), "备份目录无效");
@@ -129,5 +135,5 @@ pub(super) fn finish(target: &Path, bundled: &Path, before: &Option<String>) -> 
     let _ = fs::remove_file(&temp);
     if result.is_err() { let _ = fs::remove_dir(&dir); } // 仅移除空目录，保留任何备份。
     result?;
-    Ok(true)
+    Ok(Some(backup))
 }

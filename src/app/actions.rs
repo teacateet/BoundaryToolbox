@@ -454,6 +454,11 @@ impl AppController {
                 return;
             }
         };
+        self.start_install_for(target, None);
+    }
+
+    pub(super) fn start_install_for(&mut self, target: PathBuf, confirmed_payload: Option<String>) {
+        if self.ui.get_busy() { return; }
         self.ui.set_busy(true);
         self.ui.set_status_text(
             self.tr("安装中...", "Installing...", "インストール中...")
@@ -481,7 +486,7 @@ impl AppController {
             let _ = progress_tx.send(AppMessage::InstallProgress(progress));
         });
         thread::spawn(move || {
-            match core.install_community(&target, progress, cancel_token.clone()) {
+            match core.install_community(&target, progress, cancel_token.clone(), confirmed_payload.as_deref()) {
                 Ok(dialog) => {
                     let _ = tx.send(AppMessage::ActionFinished {
                         title: "安装".to_string(),
@@ -492,6 +497,12 @@ impl AppController {
                     });
                 }
                 Err(error) => {
+                    if !cancel_token.is_cancelled()
+                        && let Some(conflict) = error.downcast_ref::<core::community_install::PayloadSwitchRequired>()
+                    {
+                        let _ = tx.send(AppMessage::InstallPayloadConflict { target, sha256: conflict.sha256.clone() });
+                        return;
+                    }
                     let status = if cancel_token.is_cancelled() || error.to_string() == "安装已取消"
                     {
                         "已取消"
