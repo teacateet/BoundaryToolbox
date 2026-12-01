@@ -18,13 +18,16 @@ impl AppController {
         let logs_dir = core.installer_home.join("logs");
         fs::create_dir_all(&logs_dir)?;
         let session_log_path = logs_dir.join(format!(
-            "installer_{}.log",
-            chrono::Local::now().format("%Y%m%d_%H%M%S")
+            "installer_{}_{}.log",
+            chrono::Local::now().format("%Y%m%d_%H%M%S"),
+            std::process::id()
         ));
         let mut session_log_file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&session_log_path)?;
+        writeln!(session_log_file, "[{}] BRT {} | PID {}", core::now_text(),
+            env!("CARGO_PKG_VERSION"), std::process::id())?;
         writeln!(
             session_log_file,
             "[{}] 运行目录：{}",
@@ -33,7 +36,7 @@ impl AppController {
         )?;
         writeln!(
             session_log_file,
-            "[{}] 载荷目录：{}",
+            "[{}] 组件来源：{}",
             core::now_text(),
             core.payload_label()
         )?;
@@ -781,7 +784,6 @@ impl AppController {
             self.ui.set_room_host_players(-1);
             self.ui.set_room_client_players(-1);
             self.refresh_room_counts();
-            self.start_refresh_servers();
             self.refresh_public_rooms();
         }
         if page == 3 {

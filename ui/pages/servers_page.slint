@@ -126,6 +126,7 @@ export component ServersPage inherits Workbench {
             enabled: !root.servers_loading; clicked => { root.refresh_servers_clicked(); } }
     }
     Value { text: root.server_status_text; }
+    Value { text: I18n.tr("远程社区服目录，手动刷新。单人人机请从首页进入。", "Remote directory. Refresh manually. Start local PvE from Home.", "外部サーバー一覧は手動更新です。ローカル PvE はホームから開始します。"); }
     for server in root.server_rows: ServerLine {
         name: server.name; address: server.address; meta: server.meta; state: server.state; players: server.players;
         active: server.active; joinable: server.joinable && !root.busy;

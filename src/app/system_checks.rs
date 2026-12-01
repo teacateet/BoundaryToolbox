@@ -143,9 +143,9 @@ fn format_firewall_check(check: &FirewallCheck, language: i32) -> String {
             profiles.join("/"),
             i18n::tr(
                 language,
-                "，建议关闭或放行工具箱、游戏、node.exe、TCP/UDP 7777",
-                "; disable it or allow the toolbox, game, node.exe, and TCP/UDP 7777",
-                "。無効化するかツール、ゲーム、node.exe、TCP/UDP 7777 を許可してください",
+                "（仅记录状态，不能判断连接是否被拦截）",
+                " (status only; this does not identify a blocked connection)",
+                "（状態表示のみ。接続が遮断されたかは判定できません）",
             )
         ),
     }

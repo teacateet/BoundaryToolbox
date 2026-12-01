@@ -52,6 +52,17 @@ struct MatchTail {
     last: Vec<u8>,
 }
 impl MatchTail {
+    fn skip_existing(path: &Path) -> Self {
+        let Some(mut file) = ordinary_match_file(path) else { return Self::default() };
+        let Ok(end) = file.seek(SeekFrom::End(0)) else { return Self::default() };
+        let n = end.min(64);
+        let mut last = vec![0; n as usize];
+        if file.seek(SeekFrom::Start(end - n)).is_err() || file.read_exact(&mut last).is_err() {
+            return Self::default();
+        }
+        Self { pos: end, last }
+    }
+
     fn poll(&mut self, path: &Path, mut line: impl FnMut(&str)) {
         let Some(mut f) = ordinary_match_file(path) else {
             return;
@@ -87,6 +98,43 @@ impl MatchTail {
         }
         self.pos = start + n as u64;
         self.last = data[n.saturating_sub(64)..n].to_vec();
+    }
+}
+
+fn login_stage(line: &str) -> Option<usize> {
+    if line.starts_with("Connection Request: {") {
+        Some(0)
+    } else if line.starts_with("[SESSION] Bound protobuf socket to player ") {
+        Some(1)
+    } else if line.starts_with("[PARTY] Presence ") && line.ends_with(" => InHall") {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn watch_login(core: &InstallerCore, path: &Path, mut tail: MatchTail, epoch: u64, stop: &AtomicBool) {
+    let labels = ["收到游戏的登录请求", "已绑定游戏的 RPC 会话", "游戏已报告进入大厅"];
+    let mut seen = [false; 3];
+    let deadline = std::time::Instant::now() + Duration::from_secs(35);
+    while LAUNCH_EPOCH.load(Ordering::Relaxed) == epoch && !stop.load(Ordering::Relaxed) {
+        tail.poll(path, |line| {
+            if let Some(stage) = login_stage(line) {
+                if !seen[stage] {
+                    seen[stage] = true;
+                    core.log(format!("[LOGIN] {}。", labels[stage]));
+                }
+            }
+        });
+        if seen[2] { return; }
+        if std::time::Instant::now() >= deadline {
+            let detail = labels.iter().zip(seen).filter_map(|(label, got)| got.then_some(*label))
+                .collect::<Vec<_>>().join("；");
+            let detail = if detail.is_empty() { "未观察到游戏登录请求或 RPC 会话" } else { detail.as_str() };
+            core.log(format!("[LOGIN] 启动后 35 秒内尚未看到进大厅：{detail}。如果游戏仍卡住，请在退出前保存同次 login-server.log。"));
+            return;
+        }
+        thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -384,7 +432,7 @@ fn watch_match(
         for stage in updates {
             let label = stage.label(lang);
             let target = target_text.clone();
-            let _ = tx.send(AppMessage::Log(format!("[{}] {label}", core::now_text())));
+            let _ = tx.send(AppMessage::Log(format!("[{}] [PVE] {label}", core::now_text())));
             let _ = ui.upgrade_in_event_loop(move |w| show_match_step(&w, epoch, &target, stage));
         }
         thread::sleep(Duration::from_millis(300));
@@ -552,6 +600,7 @@ impl AppController {
         let title = format!("启动 {}", mode.display_name());
         let display_title = self.localize_action_title(&title);
         if matches!(mode, LaunchMode::Pve) && self.ui.get_vnt_running() && self.ui.get_vnt_no_tun() {
+            self.append_log(&format!("[{}] [LAUNCH] 本机人机预检失败：当前使用无网卡组网模式。", core::now_text()));
             self.show_error_dialog(
                 &display_title,
                 &self.tr(
@@ -565,6 +614,7 @@ impl AppController {
         let target = match self.require_target() {
             Ok(target) => target,
             Err(error) => {
+                self.append_log(&format!("[{}] [LAUNCH] 启动路径检查失败：{error:#}", core::now_text()));
                 self.show_error_dialog(&display_title, &error.to_string());
                 return;
             }
@@ -574,6 +624,7 @@ impl AppController {
             match self.core.launch_port_conflicts(&target, mode) {
                 Ok(conflicts) => conflicts,
                 Err(error) => {
+                    self.append_log(&format!("[{}] [LAUNCH] 启动预检失败：{error:#}", core::now_text()));
                     self.show_error_dialog(&display_title, &error.to_string());
                     return;
                 }
@@ -582,6 +633,8 @@ impl AppController {
             Vec::new()
         };
         if mode.uses_login_server() && !conflicts.is_empty() {
+            self.append_log(&format!("[{}] [LAUNCH] 本机端口占用，等待玩家处理：{}", core::now_text(),
+                format_port_conflicts(&conflicts)));
             self.show_confirm_dialog_with_tertiary(
                 &format!(
                     "{} {}",
@@ -647,6 +700,8 @@ impl AppController {
         let tx = self.tx.clone();
         thread::spawn(move || {
             let mut bridge = MatchTail::default();
+            let login_path = core.installer_home.join("login-server.log");
+            let mut login_tail = MatchTail::default();
             if matches!(mode, LaunchMode::Pve) {
                 bridge.poll(&core.installer_home.join("pve-join.log"), |_| {});
             }
@@ -668,11 +723,13 @@ impl AppController {
                         );
                     }
                 }
-                core.launch(&target, mode)
+                core.launch(&target, mode, || login_tail = MatchTail::skip_existing(&login_path))
             })();
 
             match result {
                 Ok(dialog) => {
+                    let (observer, observer_stop) = (core.clone(), stop.clone());
+                    thread::spawn(move || watch_login(&observer, &login_path, login_tail, epoch, &observer_stop));
                     let _ = tx.send(AppMessage::ActionFinished {
                         title: format!("启动 {}", mode.display_name()),
                         status: "完成".to_string(),
@@ -688,7 +745,7 @@ impl AppController {
                     let _ = tx.send(AppMessage::ActionFailed {
                         title: format!("启动 {}", mode.display_name()),
                         status: "执行失败".to_string(),
-                        error: error.to_string(),
+                        error: format!("{error:#}"),
                     });
                 }
             }

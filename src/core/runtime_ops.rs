@@ -54,7 +54,7 @@ impl InstallerCore {
             .collect();
         if !missing.is_empty() {
             bail!(
-                "缺少 {} 启动所需文件：\n- {}",
+                "缺少 {} 启动所需文件。请在首页点「安装社区环境」补齐后重试；Steam 验证只修复游戏本体。\n- {}",
                 mode.display_name(),
                 missing.join("\n- ")
             );
@@ -375,18 +375,20 @@ impl InstallerCore {
     }
 
     /// 根据用户选择启动客户端，必要时同时启动 PVE 服务端。
-    pub fn launch(&self, target_win64: &Path, mode: LaunchMode) -> Result<String> {
+    pub fn launch(&self, target_win64: &Path, mode: LaunchMode, before_game: impl FnOnce()) -> Result<String> {
+        self.log(format!("[LAUNCH] 请求：{}；登录地址：{LOCAL_LOGIC_SERVER_URL}", mode.display_name()));
         self.ensure_steam_ready_for_launch()?;
         match mode {
-            LaunchMode::Pvp => self.launch_pvp(target_win64),
-            LaunchMode::Pve => self.launch_pve(target_win64),
-            LaunchMode::Join(endpoint) => self.launch_match_client(target_win64, endpoint),
+            LaunchMode::Pvp => self.launch_pvp(target_win64, before_game),
+            LaunchMode::Pve => self.launch_pve(target_win64, before_game),
+            LaunchMode::Join(endpoint) => self.launch_match_client(target_win64, endpoint, before_game),
         }
     }
 
     fn launch_login_server(&self, files: &LaunchFiles) -> Result<Option<String>> {
         let _guard = PROFILE_START.lock().map_err(|_| anyhow::anyhow!("档案服务启动锁不可用"))?;
-        if local_profile::running_managed_pid(&self.installer_home, files)?.is_some() {
+        if let Some(pid) = local_profile::running_managed_pid(&self.installer_home, files)? {
+            self.log(format!("[LOGIN] 复用本机档案服务 PID {pid}。"));
             return Ok(None);
         }
         let (mut cmd, notice) = match local_profile::prepare(&self.installer_home, files)? {
@@ -437,6 +439,7 @@ impl InstallerCore {
             let text = fs::read_to_string(&log_path).unwrap_or_default();
             if text.contains("miau >:3 - 6969") && text.contains(" - 9000") {
                 if notice.is_some() || local_profile::running_managed_pid(&self.installer_home, files)? == Some(child.id()) {
+                    self.log(format!("[LOGIN] 档案服务已报告监听就绪，PID {}。这一步尚未登录游戏。", child.id()));
                     return Ok(notice);
                 }
             }
@@ -450,16 +453,17 @@ impl InstallerCore {
     }
 
     /// 只启动客户端流程：登录服务器和游戏，不启动 ProjectRebound 包装器。
-    fn launch_pvp(&self, target_win64: &Path) -> Result<String> {
+    fn launch_pvp(&self, target_win64: &Path, before_game: impl FnOnce()) -> Result<String> {
         validate_win64_path(target_win64)?;
         let files = self.validate_launch_files(target_win64, LaunchMode::Pvp)?;
         let cleaned = clean_engine_ini(self.logger.clone())?;
 
         let notice = self.launch_login_server(&files)?;
-        self.log(format!("启动客户端游戏：{}", files.game_exe.display()));
-        game_client_command(target_win64, &files.game_exe, LaunchMode::Pvp)
+        before_game();
+        let child = game_client_command(target_win64, &files.game_exe, LaunchMode::Pvp)
             .spawn()
             .context("启动客户端游戏失败")?;
+        self.log(format!("[LAUNCH] 客户端进程已创建，PID {}。", child.id()));
 
         let mut notes = vec!["客户端启动完成。".to_string()];
         notes.extend(notice);
@@ -470,21 +474,18 @@ impl InstallerCore {
     }
 
     /// 使用目标对局的游戏端口，登录服务沿用本机地址。
-    fn launch_match_client(&self, target_win64: &Path, endpoint: SocketAddrV4) -> Result<String> {
+    fn launch_match_client(&self, target_win64: &Path, endpoint: SocketAddrV4, before_game: impl FnOnce()) -> Result<String> {
         validate_win64_path(target_win64)?;
         let files = self.validate_launch_files(target_win64, LaunchMode::Join(endpoint))?;
         let cleaned = clean_engine_ini(self.logger.clone())?;
 
         let notice = self.launch_login_server(&files)?;
 
-        self.log(format!(
-            "启动联机客户端：{} -> {}",
-            files.game_exe.display(),
-            endpoint
-        ));
-        game_client_command(target_win64, &files.game_exe, LaunchMode::Join(endpoint))
+        before_game();
+        let child = game_client_command(target_win64, &files.game_exe, LaunchMode::Join(endpoint))
             .spawn()
             .context("启动联机客户端失败")?;
+        self.log(format!("[LAUNCH] 联机客户端进程已创建，PID {}。", child.id()));
 
         let mut notes = vec![format!("联机客户端已启动，目标对局地址为 {endpoint}。")];
         notes.extend(notice);
@@ -495,7 +496,7 @@ impl InstallerCore {
     }
 
     /// 启动登录服务器、ProjectRebound 包装器、PVE 服务端和游戏客户端。
-    fn launch_pve(&self, target_win64: &Path) -> Result<String> {
+    fn launch_pve(&self, target_win64: &Path, before_game: impl FnOnce()) -> Result<String> {
         ensure_steam_game_idle()?;
         validate_win64_path(target_win64)?;
         let files = self.validate_launch_files(target_win64, LaunchMode::Pve)?;
@@ -503,11 +504,14 @@ impl InstallerCore {
         let core = self.clone();
         local_pve_lease::launch_pool(&self.installer_home, &files, |pipe| {
             ensure_steam_game_idle()?;
-            game_client_command(target_win64, &files.game_exe, LaunchMode::Pve)
+            before_game();
+            let child = game_client_command(target_win64, &files.game_exe, LaunchMode::Pve)
                 .arg(format!("-pipe={pipe}"))
                 .spawn()
-                .context("启动原作大厅失败")
-        }, move |reason| core.log(format!("本机 PvE 菜单租约已停止续期：{reason}")))?;
+                .context("启动原作大厅失败")?;
+            self.log(format!("[PVE] 本机人机大厅进程已创建，PID {}。", child.id()));
+            Ok(child)
+        }, move |reason| core.log(format!("[PVE] 本机匹配已停止：{reason}")))?;
         let mut notes = vec!["原作大厅已启动。在游戏内选择人机难度后会开启本机房间。".to_owned()];
         notes.extend(notice);
         Ok(notes.join("\n"))

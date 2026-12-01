@@ -420,7 +420,10 @@ impl Pool {
             child.wait().context("等待本次原作大厅结束")?;
             drop(self.playing.take());
         }
-        result
+        match (result, child.try_wait()) {
+            (Err(error), Ok(Some(status))) => Err(error.context(format!("原作大厅退出状态：{status}"))),
+            (result, _) => result,
+        }
     }
 
     fn serve(

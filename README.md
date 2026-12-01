@@ -6,7 +6,7 @@ BRT 工具箱由 [teacateet](https://github.com/teacateet) 与 Codex 共同制�
 
 BRT 是为 Steam《边境》（Boundary）玩家制作的非官方 Windows 工具箱。它把社区组件安装、本机开房和原版大厅连在一起：你可以在大厅里选干员、调整配装，再用这套配装进入本机人机对局。压缩包不含游戏本体，需要先用拥有《边境》的 Steam 账号安装游戏。
 
-**[下载已公开的 Windows x64 玩家工具箱](https://github.com/teacateet/BoundaryToolbox/releases)** · [19.20.64 本地更新日志](docs/BRT-19.20.64.md) · [玩家指南](docs/PLAYER_GUIDE.md)
+**[下载已公开的 Windows x64 玩家工具箱](https://github.com/teacateet/BoundaryToolbox/releases)** · [19.20.65 本地更新日志](docs/BRT-19.20.65.md) · [玩家指南](docs/PLAYER_GUIDE.md)
 
 ## 开始一局本机人机
 
@@ -29,7 +29,7 @@ BRT 是为 Steam《边境》（Boundary）玩家制作的非官方 Windows 工�
 | 和朋友联机 | 双方先升级到 19.20.47 或兼容新版。房主重新创建好友房并复制新邀请，朋友点「粘贴并加入」。新版好友房和公开房只通过已验证的中继传输，不能使用旧邀请；同一局域网的原版直连是独立入口。 |
 | 局内 Steam 昵称 | 按 Tab 打开比分板，本人姓名栏使用当前 Steam 会话的昵称；队友的公开昵称可用时显示，否则保留游戏原名。开启原版主播模式时保留匿名显示。 |
 
-**本版更新：** [19.20.64 本地更新与验证范围](docs/BRT-19.20.64.md)。上一版的玩法验证见 [19.20.43 验证记录](docs/BRT-LIVE47.md)。
+**本版更新：** [19.20.65 本地更新与验证范围](docs/BRT-19.20.65.md)。上一版的玩法验证见 [19.20.43 验证记录](docs/BRT-LIVE47.md)。
 
 **以往版本实测：** [19.20.41 离线安装、雷达与好友房](docs/BRT-LIVE45.md) · [19.20.40 本人标敌与探针](docs/BRT-LOCAL-RADAR.md) · [19.20.39 快速换人、补给雷达与联机](docs/BRT-LIVE43.md) · [19.20.38 死亡换人与建房取消](docs/BRT-LIVE42.md) · [19.20.37 首命持枪截图与连续出钩记录](docs/BRT-LIVE41.md) · [CircularX 死亡换人的键鼠实测](docs/BRT-LIVE39.md)。
 

@@ -236,7 +236,7 @@ impl AppController {
     /// 使用资源管理器打开日志目录。
     pub(super) fn open_logs_dir(&self) {
         let _ = std::process::Command::new("explorer")
-            .arg(self.core.installer_home.join("logs"))
+            .arg(&self.core.installer_home)
             .spawn();
     }
 }

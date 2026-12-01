@@ -162,7 +162,7 @@ impl AppController {
                 let _ = tx.send(AppMessage::ServerRows(rows));
             }
             Err(error) => {
-                let _ = tx.send(AppMessage::ServerRowsFailed(error.to_string()));
+                let _ = tx.send(AppMessage::ServerRowsFailed(format!("{error:#}")));
             }
         });
     }

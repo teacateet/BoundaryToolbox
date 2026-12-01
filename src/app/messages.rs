@@ -80,9 +80,9 @@ impl AppController {
                     self.ui.set_servers_loading(false);
                     self.ui.set_server_status_text(
                         self.tr(
-                            "服务器列表：刷新失败",
-                            "Server list: refresh failed",
-                            "サーバー一覧: 更新失敗",
+                            "远程社区服列表不可用；本机人机可从首页进入",
+                            "Remote community list unavailable; local PvE is on the Home page",
+                            "外部サーバー一覧を取得できません。ローカル PvE はホームから開始できます",
                         )
                         .into(),
                     );
@@ -96,7 +96,7 @@ impl AppController {
                         self.language(),
                     )]);
                     self.append_log(&format!(
-                        "[{}] 服务器列表刷新失败：{}",
+                        "[{}] [COMMUNITY-LIST] 远程社区服列表刷新失败：{}",
                         core::now_text(),
                         error
                     ));

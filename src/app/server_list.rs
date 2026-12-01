@@ -1,7 +1,7 @@
 //! 远程社区服列表获取、解析和行模型转换。
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -40,8 +40,11 @@ pub(crate) fn fetch_servers() -> Result<Vec<RemoteServer>> {
 }
 
 fn http_get_json(host: &str, port: u16, path: &str) -> Result<String> {
-    let mut stream =
-        TcpStream::connect((host, port)).with_context(|| format!("连接 {host}:{port} 失败"))?;
+    let addresses: Vec<_> = (host, port).to_socket_addrs()
+        .with_context(|| format!("无法解析服务器列表域名 {host}"))?.collect();
+    if addresses.is_empty() { bail!("服务器列表域名 {host} 没有可用地址"); }
+    let mut stream = TcpStream::connect(addresses.as_slice())
+        .with_context(|| format!("无法连接服务器列表 {host}:{port}"))?;
     stream.set_read_timeout(Some(Duration::from_secs(12)))?;
     stream.set_write_timeout(Some(Duration::from_secs(8)))?;
     write!(
@@ -50,7 +53,7 @@ fn http_get_json(host: &str, port: u16, path: &str) -> Result<String> {
     )?;
 
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
+    stream.read_to_end(&mut raw).context("读取远程列表响应失败")?;
     let header_end = raw
         .windows(4)
         .position(|window| window == b"\r\n\r\n")

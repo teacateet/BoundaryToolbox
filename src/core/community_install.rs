@@ -19,6 +19,7 @@ mod obsolete;
 
 pub const REPOSITORY: &str = "https://github.com/STanJK/ProjectRebound";
 const META: &str = "BoundaryMetaServer-main/";
+const VERSION_MARKER: &str = "project_rebound_version.txt";
 const REQUIRED: &[&str] = &[
     "dxgi.dll",
     "DT_ItemType.json",
@@ -182,7 +183,7 @@ fn selected(group: usize, name: &str) -> Option<&str> {
         1 if matches!(
             name,
             "Payload.dll"
-                | "project_rebound_version.txt"
+                | VERSION_MARKER
                 | "ServerLauncher/ProjectReboundServerLauncher.exe"
                 | "ServerLauncher/slint_cpp.dll"
                 | "ServerLauncher/serverconfig.json"
@@ -300,6 +301,11 @@ fn pending(target: &Path, stage: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf
             if rel == Path::new("ServerLauncher/serverconfig.json") {
                 continue;
             }
+            // 上游标记仅供显示版本；它不证明该目录里的二进制兼容性。
+            // 保留玩家原件，也不让它阻止补齐缺失运行文件。
+            if rel == Path::new(VERSION_MARKER) {
+                continue;
+            }
             if rel == Path::new("steam_appid.txt")
                 && fs::read_to_string(&dest)?.trim() == fs::read_to_string(stage.join(rel))?.trim()
             {
@@ -307,7 +313,7 @@ fn pending(target: &Path, stage: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf
             }
             ensure!(
                 hash(&dest)? == hash(&stage.join(rel))?,
-                "现有组件版本不同，已保留原件：{}",
+                "现有组件与随包版本不同，已保留原件：{}。请把本次安装日志发给维护者；Steam 验证不会替换社区组件。",
                 rel.display()
             );
         } else {
@@ -364,6 +370,7 @@ impl InstallerCore {
         cancel: InstallCancelToken,
     ) -> Result<String> {
         validate_win64_path(target)?;
+        self.log(format!("[INSTALL] 检查游戏安装：{}", target.display()));
         ensure!(
             target.join(super::GAME_EXE).is_file() && !linked(&fs::symlink_metadata(target)?),
             "请选择游戏本体所在的 Win64 目录"
@@ -372,6 +379,7 @@ impl InstallerCore {
         let bundled = live47::validated_bundle(&self.runtime_dir, target)?;
         let payload = live47::inspect(target)?;
         if present(target) {
+            self.log("[INSTALL] 所需基础组件已存在，检查玩法组件版本。");
             let changed = live47::finish(target, &bundled, &payload)?;
             let message = if changed {
                 "已更新本地人机玩法至 live67，已备份旧组件并保留玩家配装。".into()
@@ -391,6 +399,7 @@ impl InstallerCore {
             let (digest, name) = pin.split_once("  ").context("无效的内置组件清单")?;
             notify(index as f32 / 4.0, "校验随包离线组件", name);
             archives.push(verified_archive(&source.join(name), digest, &cancel)?);
+            self.log(format!("[INSTALL] 离线包校验通过：{name}"));
         }
         let scratch = self.installer_home.join("install");
         fs::create_dir_all(&scratch)?;
@@ -407,9 +416,14 @@ impl InstallerCore {
                 ensure!(hash(&stage.join("Payload.dll"))? == live47::SHA, "玩法组件校验失败");
             }
             let add = pending(target, &stage, &files)?;
+            if files.iter().any(|p| p == Path::new(VERSION_MARKER))
+                && !add.iter().any(|p| p == Path::new(VERSION_MARKER)) {
+                self.log("[INSTALL] 保留已有 ProjectRebound 版本标记；按实际运行文件检查兼容性。");
+            }
             check(&cancel)?;
             notify(0.90, "安装社区组件", "仅补齐缺失文件，保留现有房间配置。");
             publish(&stage, target, &add, &cancel)?;
+            self.log(format!("[INSTALL] 已补齐 {} 个社区组件文件。", add.len()));
             live47::finish(target, &bundled, &payload)?;
             if !present(target) {
                 bail!("安装目录的文件在操作期间发生变化，请重新检查");

@@ -112,4 +112,31 @@ $target = Join-Path $run 'unsupported/ProjectBoundary/Binaries/Win64'
 [IO.File]::WriteAllText((Join-Path $target $ship), 'qa unsupported game build')
 Install 'unsupported-game' $false 'Steam Build 14530908'
 Check (@(Get-ChildItem -LiteralPath $target -Force).Count -eq 1) 'Unsupported game directory was changed'
+$target = Join-Path $run 'QA 旧标记 (D 盘)/ProjectBoundary/Binaries/Win64'
+[void][IO.Directory]::CreateDirectory($target)
+Copy-Item -LiteralPath (Join-Path $RetailWin64 $ship) -Destination (Join-Path $target $ship)
+$marker = Join-Path $target 'project_rebound_version.txt'
+[IO.File]::WriteAllText($marker, 'v0.8.4' + [Environment]::NewLine)
+$markerHash = Digest $marker
+Check (!(Test-Path (Join-Path $target 'nodejs/node.exe')) -and !(Test-Path (Join-Path $target 'BoundaryMetaServer-main'))) 'Expected the reported missing components'
+Install 'recover-stale-marker' $true 'live67 已就绪'
+Check ((Digest $marker) -eq $markerHash) 'Original marker was changed'
+Check ((Digest (Join-Path $target $ship)) -eq $gameHash) 'Retail game was changed during repair'
+Check ((Digest (Join-Path $target 'Payload.dll')) -eq $expected) 'Repair installed the wrong gameplay component'
+$server = Join-Path $target 'BoundaryMetaServer-main'
+$node = Join-Path $target 'nodejs/node.exe'
+Push-Location $server
+try {
+    & $node -e "for (const name of ['express','body-parser','protobufjs']) require(name); console.log(process.version)"
+    Check ($LASTEXITCODE -eq 0) 'Repaired server dependencies are not usable'
+} finally { Pop-Location }
+Install 'repeat-after-repair' $true '保持不变'
+$target = Join-Path $run 'QA 非标社区 DLL/ProjectBoundary/Binaries/Win64'
+[void][IO.Directory]::CreateDirectory($target)
+Copy-Item -LiteralPath (Join-Path $RetailWin64 $ship) -Destination (Join-Path $target $ship)
+$custom = Join-Path $target 'dxgi.dll'
+[IO.File]::WriteAllText($custom, 'do not overwrite')
+$customHash = Digest $custom
+Install 'partial-with-custom-dll' $false '已保留原件：dxgi.dll'
+Check (((Digest $custom) -eq $customHash) -and (@(Get-ChildItem -LiteralPath $target -Force).Count -eq 2)) 'A real conflict must leave the directory intact'
 Write-Output "PASS: $run"
