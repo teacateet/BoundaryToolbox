@@ -289,6 +289,7 @@ impl AppController {
             current_target: None,
             active_fixed_room: None,
             reading_room_counts: false,
+            invite_on_open: None,
             fixed_room_start: None,
             drive_model,
             port_model,
@@ -567,16 +568,12 @@ impl AppController {
             app.on_cancel_room_invite_clicked(move || c.borrow_mut().cancel_friend_invite());
         }
         {
-            let controller = Rc::clone(controller);
-            app.on_start_fixed_room_clicked(move || {
-                let mut controller = controller.borrow_mut();
-                let action = if controller.ui.get_fixed_room_pve() {
-                    fixed_room::RoomAction::StartPve
-                } else {
-                    fixed_room::RoomAction::Start
-                };
-                controller.request_fixed_room(action);
-            });
+            let c = Rc::clone(controller);
+            app.on_start_fixed_room_clicked(move || c.borrow_mut().start_player_room(None));
+            let c = Rc::clone(controller);
+            app.on_start_lan_room_clicked(move || c.borrow_mut().start_player_room(Some(fixed_room::AfterOpen::Lan)));
+            let c = Rc::clone(controller);
+            app.on_tailscale_room_clicked(move || c.borrow_mut().request_tailscale_address());
         }
         {
             let controller = Rc::clone(controller);

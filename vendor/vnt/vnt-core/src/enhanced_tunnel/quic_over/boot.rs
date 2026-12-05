@@ -68,6 +68,10 @@ pub(crate) async fn quic_tunnel_start(
         (None, None, None)
     };
 
+    let game_host = match (&config.identity, config.port_mapping.as_slice()) {
+        (Some(crate::tls::RoomIdentity::Guest(_)), [mapping]) => Some(mapping.virtual_target_ip),
+        _ => None,
+    };
     let (inbound, endpoint) = create_quic_endpoint(
         config.password,
         config.identity,
@@ -99,6 +103,7 @@ pub(crate) async fn quic_tunnel_start(
             .await;
         }
         if !config.port_mapping.is_empty() {
+            if let Some(host) = game_host { quic_client.warm_game_host(&task_group, host); }
             crate::port_mapping::port_mapping_start(&task_group, config.port_mapping, quic_client)
                 .await?;
         }
@@ -106,6 +111,7 @@ pub(crate) async fn quic_tunnel_start(
         let quic_client =
             QuicTunnelClient::new(app_state.clone(), endpoint, components.external_route);
 
+        if let Some(host) = game_host { quic_client.warm_game_host(&task_group, host); }
         crate::port_mapping::port_mapping_start(&task_group, config.port_mapping, quic_client)
             .await?;
     }

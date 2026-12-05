@@ -188,23 +188,21 @@ fn workbench_actions_as_standard_user() -> Result<()> {
     online_tab(&w, 640, true);
     frame(&w, 640, 480);
     click(&w, 530., 132.);
-    // 窄窗口会将新版联机说明折行；根据管理员按钮的实际渲染位置点击。
-    ui.set_is_admin(true);
-    let rendered = frame(&w, 640, 480);
-    let start_y = (280..470).find(|&y| {
-        let b = rendered.as_bytes();
-        let at = (y * 640 + 50) * 3;
-        b[at..at+3] == [0x7b, 0xdb, 0xba]
-    }).expect("Network start button must be visible") as f32 + 12.;
-    ui.set_is_admin(false);
-    frame(&w, 640, 480);
-    click(&w, 105., start_y);
-    assert_eq!(*events.borrow(), ["refresh-network"]);
-    ui.set_is_admin(true);
-    frame(&w, 640, 480);
-    click(&w, 105., start_y);
-    assert_eq!(events.borrow().last().unwrap(), "start-network");
-
+    // The network page routes both account types back to Rooms for verified invites.
+    for admin in [false, true] {
+        ui.set_is_admin(admin);
+        let rendered = frame(&w, 640, 480);
+        let rooms_y = (280..470).find(|&y| {
+            rendered.as_slice()[y * 640 + 50] == slint::Rgb8Pixel::new(0x7b, 0xdb, 0xba)
+        }).expect("Open Rooms must be visible") as f32 + 12.;
+        click(&w, 105., rooms_y);
+        assert_eq!(ui.get_page(), 2, "Open Rooms as admin={admin}");
+        assert_eq!(*events.borrow(), ["refresh-network"]);
+        frame(&w, 640, 480);
+        online_tab(&w, 640, true);
+        frame(&w, 640, 480);
+        assert_eq!(ui.get_page(), 3);
+    }
     nav(&w, 640, 3);
     frame(&w, 640, 480);
     click(&w, 548., 265.);
@@ -241,11 +239,14 @@ fn workbench_actions_as_standard_user() -> Result<()> {
     })).expect("Community server online marker must be visible") as f32;
     let row_y=marker+18.;
     // 状态栏与首行属于同一个区块；刷新按钮紧邻该状态栏上方。
-    click(&w,1160.,row_y-84.);
+    let refresh_bottom = (400..marker as usize).rev().find(|&y| {
+        rendered.as_slice()[y * 1260 + 1208] == slint::Rgb8Pixel::new(0x24, 0x2d, 0x2c)
+    }).expect("Community list refresh control must be visible");
+    click(&w, 1208., refresh_bottom as f32 - 10.);
     click(&w,1120.,row_y);
     click(&w,1195.,row_y);
     assert_eq!(
-        &events.borrow()[3..],
+        &events.borrow()[2..],
         [
             "updates",
             "logs",
@@ -264,6 +265,48 @@ fn workbench_actions_as_standard_user() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn tailscale_room_buttons_dispatch_from_the_rooms_page() -> Result<()> {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone())))?;
+    let ui = AppWindow::new()?;
+    seed(&ui);
+    ui.set_language(1);
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let host = actions.clone();
+    ui.on_tailscale_room_clicked(move || host.borrow_mut().push("host-or-copy".to_owned()));
+    let guest = actions.clone();
+    ui.on_join_clipboard_clicked(move || guest.borrow_mut().push("paste".to_owned()));
+    let joined = actions.clone();
+    ui.on_join_server_clicked(move |address| joined.borrow_mut().push(address.to_string()));
+    ui.show()?;
+    frame(&window, 1260, 780);
+    nav(&window, 1260, 1);
+    assert_eq!(ui.get_page(), 2);
+    for running in [false, true] {
+        ui.set_fixed_room_running(running);
+        let view = frame(&window, 1260, 780);
+        let row = ui.invoke_room_action_center(true).y as usize;
+        // Both Tailscale actions are the first highlighted button on their respective row.
+        let start = if running { row + 18 } else { row - 18 };
+        let y = (start..start + 85).find(|&y|
+            view.as_slice()[y * 1260 + 50] == slint::Rgb8Pixel::new(0xff, 0xbd, 0x70)
+        ).expect("Tailscale action must be visible on the room page") + 10;
+        click(&window, 58., y as f32);
+        assert_eq!(actions.borrow().as_slice(), ["host-or-copy"]);
+        actions.borrow_mut().clear();
+    }
+    ui.set_fixed_room_running(false);
+    frame(&window, 1260, 780);
+    click(&window, 1160., 215.);
+    assert_eq!(actions.borrow().as_slice(), ["paste"]);
+    click(&window, 180., 214.);
+    type_text(&window, "100.64.0.5:18777");
+    click(&window, 1160., 215.);
+    assert_eq!(actions.borrow().as_slice(), ["paste", "100.64.0.5:18777"]);
+    ui.hide()?;
+    Ok(())
+}
 #[test]
 fn offline_no_tun_preference_allows_local_pve_lobby_preflight() -> Result<()> {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -477,7 +520,7 @@ fn offscreen_payload_switch_requires_explicit_confirmation() -> Result<()> {
     assert!(!ui.get_app_dialog_error(), "{}", ui.get_app_dialog_text());
     assert_eq!(ui.get_install_progress_percent(), "100%");
     assert!(ui.get_install_progress_detail().contains(".brt-payload-backups"));
-    assert_eq!(fs::read(&payload)?, fs::read(bundle.join("components/gameplay/live67/Payload.dll"))?);
+    assert_eq!(fs::read(&payload)?, fs::read(bundle.join("components/gameplay/live68/Payload.dll"))?);
     let backups = fs::read_dir(target.join(".brt-payload-backups"))?
         .collect::<std::io::Result<Vec<_>>>()?;
     assert_eq!(backups.len(), 1);

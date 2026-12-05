@@ -4,9 +4,10 @@ use std::{fs, io, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
 use uuid::Uuid;
 use windows::{Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS}, core::PCWSTR};
 
-pub(super) const SHA: &str = "89a542afa5a37399a44da96fe3a8b3313aec6e1c8bd2bffcf1f98b124c9cc7c3";
+pub(super) const SHA: &str = "9965ed2cf183d7a5c18928d92d20c76ed75cacacae352f3ca76160475b292b29";
 const RETAIL: &str = "181c49ffb522b3eb01014c84fd9d3a2a5c0b66ae80a6a6addff4bdd6f8125843";
 const UPGRADABLE: &[&str] = &[
+    "89a542afa5a37399a44da96fe3a8b3313aec6e1c8bd2bffcf1f98b124c9cc7c3", // 19.20.64-66
     "b03484a5ed1aeea9dea2e2899ebb84e2550f33da955766d944b6a4ba8219dd29", // 19.20.63
     "1b2ec727fe989e8410678ef09f0585504a5964ef0bac30799b2540d3d9976e89", // 19.20.62
     "80ce884079af7bf6f1b07d817c2b305ed0cc399ecd4a017de6a6568559960994", // 19.20.61
@@ -76,7 +77,7 @@ const UPGRADABLE: &[&str] = &[
 ];
 
 pub(super) fn validated_bundle(runtime: &Path, target: &Path) -> Result<PathBuf> {
-    let file = runtime.join("components/gameplay/live67/Payload.dll");
+    let file = runtime.join("components/gameplay/live68/Payload.dll");
     ensure!(hash(&file).context("未能读取随包玩法组件，请完整解压新版 BRT")? == SHA,
         "随包玩法组件校验失败，请重新完整解压");
     ensure!(hash(&target.join(crate::core::GAME_EXE))? == RETAIL,

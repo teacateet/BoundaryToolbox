@@ -288,6 +288,7 @@ pub(crate) mod nat;
 
 #[derive(Clone, Default)]
 pub(crate) struct AppState {
+    pub(crate) authenticated_game_host: Arc<RwLock<Option<Ipv4Addr>>>,
     config: Arc<Mutex<Option<Box<Config>>>>,
     pub(crate) network: SharedNetworkAddr,
     pub(crate) server_info_collection: ServerInfoCollection,

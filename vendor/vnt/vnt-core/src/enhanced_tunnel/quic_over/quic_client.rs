@@ -46,6 +46,34 @@ impl QuicTunnelClient {
         }
     }
 
+    /// 使用与游戏数据相同的连接缓存，先完成邀请指定房主的 TLS 握手。
+    pub(crate) fn warm_game_host(&self, tasks: &TaskGroup, host: Ipv4Addr) {
+        let client = self.clone();
+        tasks.spawn(async move {
+            loop {
+                if client.app_state.client_ips().iter().any(|p| p.online && p.ip == host) {
+                    let cell = client.connection_map.lock().entry(host)
+                        .or_insert_with(|| Arc::new(OnceCell::new())).clone();
+                    if let Ok(connection) = cell.get_or_try_init(|| async {
+                        client.endpoint.connect(SocketAddr::new(host.into(), 10000), "localhost")?
+                            .await.context("room host TLS handshake failed")
+                    }).await {
+                        if connection.close_reason().is_none() {
+                            *client.app_state.authenticated_game_host.write() = Some(host);
+                            connection.closed().await;
+                            *client.app_state.authenticated_game_host.write() = None;
+                        }
+                        let mut map = client.connection_map.lock();
+                        if map.get(&host).is_some_and(|entry| Arc::ptr_eq(entry, &cell)) {
+                            map.remove(&host);
+                        }
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
+    }
+
     pub async fn open_bi(&self, mut dest: Ipv4Addr) -> anyhow::Result<(SendStream, RecvStream)> {
         let Some(net) = self.app_state.get_network() else {
             bail!("no network found");

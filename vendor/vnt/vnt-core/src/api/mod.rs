@@ -19,6 +19,10 @@ impl VntApi {
             server_rpc,
         }
     }
+    /// 当前已通过房间指纹握手的游戏房主。
+    pub fn authenticated_game_host(&self) -> Option<Ipv4Addr> {
+        *self.app_state.authenticated_game_host.read()
+    }
     pub fn server_rpc(&self) -> &ServerRPC {
         &self.server_rpc
     }

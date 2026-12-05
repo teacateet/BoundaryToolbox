@@ -35,6 +35,8 @@ export component ServersPage inherits Workbench {
     callback disconnect_friend_room_clicked();
     in-out property <string> friend_input;
     callback start_fixed_room_clicked();
+    callback start_lan_room_clicked();
+    callback tailscale_room_clicked();
     callback stop_fixed_room_clicked();
     callback refresh_servers_clicked();
     callback copy_server_address_clicked(address: string);
@@ -72,11 +74,23 @@ export component ServersPage inherits Workbench {
     }
     HorizontalLayout { spacing: 8px;
         alignment: start;
+        if !root.fixed_room_running: Command {
+            label: I18n.tr("Tailscale 开房并复制地址", "Host with Tailscale", "Tailscale でルームを開く");
+            emphasis: true; enabled: !root.busy && !root.friend_room_connected;
+            clicked => { root.tailscale_room_clicked(); }
+        }
         start-button := Command { label: root.fixed_room_error && !root.fixed_room_running ? I18n.tr("重新建房", "Retry room", "再試行") : I18n.tr("创建好友房", "Create friend room", "フレンドルームを作成"); emphasis: !root.fixed_room_running; enabled: !root.busy && !root.fixed_room_running && !root.friend_room_connected; clicked => { root.start_fixed_room_clicked(); } }
+        if !root.fixed_room_running: Command {
+            label: I18n.tr("局域网开房并复制邀请", "Host LAN & copy invite", "LAN ルームを開いて招待をコピー");
+            enabled: !root.busy && !root.friend_room_connected;
+            clicked => { root.start_lan_room_clicked(); }
+        }
         stop-button := Command { label: root.fixed_room_can_cancel ? I18n.tr("取消建房", "Cancel start", "起動をキャンセル") : root.fixed_room_error && !root.fixed_room_running ? I18n.tr("返回", "Back", "戻る") : I18n.tr("停止房间", "Stop room", "ルームを停止"); enabled: root.fixed_room_can_cancel || (!root.busy && (root.fixed_room_running || root.fixed_room_error)); clicked => { root.stop_fixed_room_clicked(); } }
         Command { label: I18n.tr("高级选项", "More", "詳細"); enabled: !root.busy; clicked => { root.more = !root.more; } }
     }
     if root.fixed_room_running : HorizontalLayout { spacing: 8px; alignment: start;
+        Command { label: I18n.tr("复制 Tailscale 地址", "Copy Tailscale address", "Tailscale アドレスをコピー"); emphasis: true;
+            enabled: !root.busy && !root.friend_room_working; clicked => { root.tailscale_room_clicked(); } }
         Command { label: root.public_room_active ? I18n.tr("撤下并断开组网","Unpublish and disconnect","公開・接続を解除") : I18n.tr("公开我的房间","Publish room","ルームを公開");
             enabled: !root.busy && (root.public_room_active || !root.friend_room_working); clicked => { root.toggle_public_room(); } }
         Command { label: I18n.tr("复制好友邀请", "Copy friend invite", "フレンド招待をコピー"); emphasis: true; enabled: !root.busy && !root.friend_room_working;
@@ -118,7 +132,7 @@ export component ServersPage inherits Workbench {
         Value { text: root.friend_room_notice; }
         if root.friend_room_connected: Command { label: root.friend_room_working ? I18n.tr("取消连接", "Cancel", "キャンセル") : I18n.tr("断开好友连接", "Disconnect", "切断"); enabled: !root.busy; clicked => { root.disconnect_friend_room_clicked(); } }
     }
-    Value { text: I18n.tr("房主创建房间，把邀请发给朋友，然后进入房间。朋友复制邀请，点「粘贴并加入」。对局期间双方保持工具箱开着。", "Create a room, send the invite, then enter. Friends copy it and click Paste and join. Keep both toolboxes open during play.", "ホストはルームを作成し、招待を送って入室。フレンドは招待をコピーして「貼り付けて参加」を押します。対戦中はツールを開いたままにしてください。"); }
+    Value { text: I18n.tr("异地玩家先安装并登录 Tailscale，加入同一网络，或由房主共享设备。房主开房后把地址发给朋友，朋友点「粘贴并加入」。同一局域网可直接选择局域网开房。", "Install and sign in to Tailscale on both PCs. Join the same tailnet or share the host device. The host sends the copied address, then guests click Paste and join. On one LAN, use Host LAN.", "両者で Tailscale にログインし、同じネットワークに入るかホスト端末を共有します。ホストがアドレスを送り、フレンドは「貼り付けて参加」。同じ LAN なら LAN ルームを使えます。"); }
     Divider {}
     HorizontalLayout { height: 36px; spacing: 12px;
         Caption { text: I18n.tr("社区服务器", "Community servers", "コミュニティサーバー"); horizontal-stretch: 1; }

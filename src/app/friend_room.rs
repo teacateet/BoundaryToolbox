@@ -85,7 +85,7 @@ impl FriendSession {
                 peer: SocketAddrV4::new(own, port),
             }),
             Side::Guest(peer) => {
-                if own == *peer.ip()
+                if snapshot.authenticated_game_host != Some(*peer.ip()) || own == *peer.ip()
                     || !snapshot
                         .peers
                         .iter()
@@ -205,8 +205,8 @@ impl AppController {
                         "招待を準備中。完了後にコピーします。",
                     ),
                     Side::Guest(_) => self.friend_notice(
-                        "正在连接好友房，找到房主后会自动进入。",
-                        "Connecting. The game opens when the host is online.",
+                        "正在连接好友房，验证房主的游戏连接后会自动进入。",
+                        "Connecting. The game opens after the secure host connection is ready.",
                         "接続中。ホストを確認したらゲームを開始します。",
                     ),
                 }
@@ -485,7 +485,11 @@ mod tests {
             guest.observe(&snapshot("10.193.43.8", &[("10.193.43.8", true)])),
             None
         );
-        let ready = snapshot("10.193.43.6", &[("10.193.43.8", true)]);
+        let mut ready = snapshot("10.193.43.6", &[("10.193.43.8", true)]);
+        assert_eq!(guest.observe(&ready), None);
+        ready.authenticated_game_host = Some(Ipv4Addr::new(10, 193, 43, 7));
+        assert_eq!(guest.observe(&ready), None);
+        ready.authenticated_game_host = Some(*peer.ip());
         assert_eq!(
             guest.observe(&ready),
             Some(Ready::Join(vnt_controller::room::LOCAL_GAME_ENTRY))

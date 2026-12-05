@@ -47,7 +47,19 @@ impl RoomAction {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum AfterOpen { Lan, Tailscale }
+
 impl AppController {
+    pub(super) fn start_player_room(&mut self, invite: Option<AfterOpen>) {
+        if self.ui.get_busy() || self.fixed_room_start.is_some() || self.friend_room.is_some() {
+            return;
+        }
+        let action = if self.ui.get_fixed_room_pve() { RoomAction::StartPve } else { RoomAction::Start };
+        self.request_fixed_room(action);
+        self.invite_on_open = self.fixed_room_start.as_ref().and(invite);
+    }
+
     pub(super) fn request_fixed_room(&mut self, action: RoomAction) {
         if action == RoomAction::Stop {
             if let Some(start) = self.fixed_room_start.as_ref() {
@@ -124,6 +136,7 @@ impl AppController {
         action: RoomAction,
         result: std::result::Result<RoomOutcome, String>,
     ) {
+        let invite = self.invite_on_open.take();
         self.fixed_room_start = None;
         self.ui.set_fixed_room_can_cancel(false);
         self.ui.set_busy(false);
@@ -153,6 +166,13 @@ impl AppController {
         self.ui.set_fixed_room_error(false);
         self.ui.set_fixed_room_status(status.clone().into());
         self.append_log(&format!("[{}] {status}", core::now_text()));
+        if let Some(invite) = invite && outcome == RoomOutcome::Open && self.ui.get_page() == 2
+            && self.active_fixed_room.as_ref().map(|(dir, _)| dir) == self.current_target.as_ref() {
+            match invite {
+                AfterOpen::Lan => self.copy_room_invite(false),
+                AfterOpen::Tailscale => self.request_tailscale_address(),
+            }
+        }
     }
 
     fn fixed_room_failure(&mut self, action: RoomAction, port: u16, error: &str) {

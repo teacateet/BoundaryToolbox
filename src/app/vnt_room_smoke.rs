@@ -57,39 +57,33 @@ fn type_port(window: &MinimalSoftwareWindow, port: &str) {
 }
 
 #[test]
-fn vnt_room_real_page_and_picker_accept_guest_port_offscreen() {
+fn network_peers_are_read_only_and_explicit_picker_accepts_guest_port() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
     let ui = PeerFixture::new().unwrap();
     ui.show().unwrap();
     window.set_size(slint::PhysicalSize::new(1000, 700));
     let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(1000, 700);
-    let mut paint = || {
-        window.request_redraw();
-        assert!(window.draw_if_needed(|renderer| {
-            renderer.render(pixels.make_mut_slice(), 1000);
-        }));
-    };
-    paint();
+    window.request_redraw();
+    assert!(window.draw_if_needed(|renderer| {
+        renderer.render(pixels.make_mut_slice(), 1000);
+    }));
+    // Locate the visible online peer row by its painted green status indicator.
     assert_eq!(ui.get_page_port(), "7777");
     assert_eq!(ui.get_dialog_port(), "7777");
-    ui.set_online(false);
-    click(&window, 936., 442.);
-    assert!(ui.get_joined().is_empty());
+    let marker = slint::Rgb8Pixel::new(0x9e, 0xf0, 0xb5);
+    let row_y = (0..700).find(|&y| (10..100).any(|x| pixels.as_slice()[y * 1000 + x] == marker))
+        .expect("online peer must be rendered") as f32 + 16.;
+    for online in [true, false] {
+        ui.set_online(online);
+        click(&window, 936., row_y);
+        assert!(ui.get_joined().is_empty(), "listed peer cannot supply a verified invite");
+    }
     ui.set_online(true);
-    click(&window, 936., 442.);
-    assert_eq!(ui.get_joined(), "10.26.0.8:7777");
-
-    ui.set_page_port("".into());
-    click(&window, 930., 377.);
-    type_port(&window, "18777");
-    assert_eq!(ui.get_page_port(), "18777");
-    click(&window, 936., 442.);
-    assert_eq!(ui.get_joined(), "10.26.0.8:18777");
-
     ui.set_dialog(true);
     ui.set_dialog_port("".into());
-    paint();
+    window.request_redraw();
+    assert!(window.draw_if_needed(|r| { r.render(pixels.make_mut_slice(), 1000); }));
     click(&window, 812., 294.);
     type_port(&window, "18777");
     assert_eq!(ui.get_dialog_port(), "18777");

@@ -67,6 +67,7 @@ pub struct VntServer {
 /// 当前 VNT 网络状态的 UI 快照。
 #[derive(Debug, Clone)]
 pub struct VntSnapshot {
+    pub authenticated_game_host: Option<Ipv4Addr>,
     pub running: bool,
     pub busy: bool,
     pub status: String,
@@ -199,6 +200,7 @@ fn format_error_chain(error: anyhow::Error) -> String {
 /// 首次渲染和关闭后使用的未连接状态。
 pub fn idle_snapshot() -> VntSnapshot {
     VntSnapshot {
+        authenticated_game_host: None,
         running: false,
         busy: false,
         status: "未连接".to_string(),
@@ -617,6 +619,7 @@ fn snapshot_from_api(
     peers.sort_by_key(vnt_peer_sort_key);
 
     VntSnapshot {
+        authenticated_game_host: api.authenticated_game_host(),
         running: status != "未连接",
         busy,
         status: status.to_string(),

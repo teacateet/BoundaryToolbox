@@ -146,6 +146,9 @@ struct Gesture
             f.deaths - previous.deaths <= 1 && !edgeConsumed;
         const bool firstCleanEdge = !previous.controller && clean && f.pressed && f.deaths > 0 && !edgeConsumed;
         const bool freshPress = (f.pressed || (!previous.aliveSnapshot && f.down && !previous.down)) && !edgeConsumed;
+        const bool sameDeath = f.deaths == previous.deaths;
+        const bool retryPress = freshPress && f.keySampled && previous.keySampled &&
+            !previous.pressed && !previous.down;
         // 旧 Cancel 弹窗只在新死亡的真实按下把原生普通菜单从关变开、且文本仍是 Leave 时可相关。
         // 原生可能先消费 JustPressed。只有上一帧已经死于同一条命、确实读过菜单键且是松开的，才认按下边沿。
         const bool sampledDeadRise = !previous.aliveSnapshot && previous.keySampled && f.keySampled &&
@@ -168,7 +171,7 @@ struct Gesture
             firstPrompt = closing = nullptr;
             return Action::None;
         }
-        if (phase != Phase::Idle && now > until)
+        if (phase != Phase::WaitingPermission && now > until)
             phase = Phase::Idle;
         if (phase == Phase::WaitingOnEmptyStack)
         {
@@ -194,9 +197,11 @@ struct Gesture
         }
         if (phase == Phase::WaitingPermission)
         {
-            if (freshPress || f.prompt != firstPrompt || f.kind != Prompt::Leave)
+            // 冷却超过自动等待时间后，允许玩家重新按键。只在当次阵亡、同一个离场提示持续在前时生效。
+            const bool expired = now > until;
+            if (!sameDeath || f.prompt != firstPrompt || f.kind != Prompt::Leave || (!expired && freshPress))
                 phase = Phase::Idle;
-            else if (f.canSelect)
+            else if (f.canSelect && (!expired || retryPress))
             {
                 closing = f.prompt;
                 phase = Phase::WaitingClose;

@@ -175,6 +175,8 @@ export component AppWindow inherits Window {
     callback join_own_room_clicked();
     callback cancel_room_invite_clicked();
     callback start_fixed_room_clicked();
+    callback start_lan_room_clicked();
+    callback tailscale_room_clicked();
     callback share_friend_room_clicked();
     callback disconnect_friend_room_clicked();
     callback stop_fixed_room_clicked();
@@ -438,6 +440,8 @@ export component AppWindow inherits Window {
                     fixed_room_error: root.fixed_room_error;
                     fixed_room_can_cancel: root.fixed_room_can_cancel;
                     start_fixed_room_clicked => { root.start_fixed_room_clicked(); }
+                    start_lan_room_clicked => { root.start_lan_room_clicked(); }
+                    tailscale_room_clicked => { root.tailscale_room_clicked(); }
                     stop_fixed_room_clicked => { root.stop_fixed_room_clicked(); }
                     refresh_servers_clicked => { root.refresh_servers_clicked(); }
                     join_clicked(address) => { root.join_server_clicked(address); }

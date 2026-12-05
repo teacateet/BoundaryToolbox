@@ -38,6 +38,7 @@ mod diagnostics;
 mod dialogs;
 mod drive_scan;
 mod fixed_room;
+mod tailscale;
 mod friend_invite;
 pub(crate) fn public_invite(link: &str) -> bool {
     matches!(friend_invite::Invite::parse(link), Some(friend_invite::Invite::Friend{..}))
@@ -143,6 +144,7 @@ enum AppMessage {
     SystemCheckFinished(SystemCheckReport),
     VntEvent(VntEvent),
     FriendRoomEvent(uuid::Uuid, VntEvent),
+    TailscaleAddress { target: Option<PathBuf>, room: Option<(PathBuf, u16)>, result: Result<Ipv4Addr, tailscale::StatusError> },
     PublicListing(uuid::Uuid, Result<(), String>),
     PublicRows(PathBuf, Result<Vec<crate::steam_directory::Room>, String>),
     RoomCounts { target: PathBuf, hosted: Option<(PathBuf, u16)>, host: Option<u8>, client: Option<u8> },
@@ -201,6 +203,7 @@ struct AppController {
     current_target: Option<PathBuf>,
     active_fixed_room: Option<(PathBuf, u16)>,
     reading_room_counts: bool,
+    invite_on_open: Option<fixed_room::AfterOpen>,
     fixed_room_start: Option<Arc<core::fixed_host::StartAttempt>>,
     // Slint 列表模型在启动时创建一次，后续原地更新，避免 ListView 绑定被替换。
     drive_model: Rc<VecModel<DriveRow>>,
