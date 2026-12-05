@@ -1,5 +1,9 @@
 # Boundary Resurrection Toolkit 工作日志
 
+## 2026-12-06｜19.20.69 Dusty 陨石与人机占点
+
+零售对局已经验证迟加入房客可以恢复服务端的陨石布局与碰撞。[玩家更新说明](BRT-19.20.69.md) · [陨石生成核验](../integrations/gameplay/community-dusty-asteroids/README.md)。
+
 ## 2026-12-05｜19.20.68 Tailscale 异地联机
 
 房主和朋友各自使用 Tailscale 登录和设备共享。BRT 按房主的虚拟 IPv4 和实际游戏端口交付地址。[玩家步骤与验证范围](BRT-19.20.68.md)。

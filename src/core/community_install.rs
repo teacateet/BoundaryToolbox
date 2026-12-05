@@ -414,8 +414,8 @@ impl InstallerCore {
             self.log("[INSTALL] 所需基础组件已存在，检查玩法组件版本。");
             let backup = live47::finish(target, &bundled, payload.as_deref())?;
             let message = if backup.is_some() {
-                "已更新本地人机玩法至 live68，已备份旧组件并保留玩家配装。".into()
-            } else { "已安装 live68；当前组件和玩家配装保持不变。".into() };
+                "已更新本地人机玩法至 live69，已备份旧组件并保留玩家配装。".into()
+            } else { "已安装 live69；当前组件和玩家配装保持不变。".into() };
             return Ok(obsolete::finish(message, target, &self.runtime_dir, &bundled));
         }
         let notify = |value, title: &str, detail: &str| {
@@ -459,9 +459,9 @@ impl InstallerCore {
                 live47::finish(target, &bundled, payload.as_deref())
             })?;
             self.log(format!("[INSTALL] 已补齐 {} 个社区组件文件。", add.len()));
-            notify(1.0, "安装完成", "ProjectRebound V0.8.4 · BRT live68");
+            notify(1.0, "安装完成", "ProjectRebound V0.8.4 · BRT live69");
             let mut message = format!(
-                "社区环境安装完成：已补齐 {} 个文件，live68 已就绪。现在可以进入原版大厅。",
+                "社区环境安装完成：已补齐 {} 个文件，live69 已就绪。现在可以进入原版大厅。",
                 add.len()
             );
             if let Some(backup) = backup.filter(|_| switching) {

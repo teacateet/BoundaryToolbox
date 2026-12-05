@@ -1,6 +1,6 @@
 # BRT 玩家指南
 
-**Windows x64 · BRT 19.20.68 · live68。** 适用于 Steam《边境》Build 14530908。[下载 Windows x64 玩家包](https://github.com/teacateet/BoundaryToolbox/releases/download/v19.20.68/BRT-19.20.68-preview-win64.zip)
+**Windows x64 · BRT 19.20.69 · live69。** 适用于 Steam《边境》Build 14530908。[下载 Windows x64 玩家包](https://github.com/teacateet/BoundaryToolbox/releases/download/v19.20.69/BRT-19.20.69-preview-win64.zip)
 
 登录拥有《边境》的 Steam 账号并装好游戏。完整解压本包到新文件夹，退出旧工具箱、游戏和专服，再打开新文件夹里的 `BRT.exe`。**新玩家和旧版玩家都要在首页点一次「安装社区环境」**。基础组件和 Node.js 已随 ZIP 提供，安装不需要连 GitHub。已装过的玩家选回原来的 Steam 游戏目录；更新保留原配装并备份旧的已识别玩法组件。如果提示发现未知的 `Payload.dll`，只有点「备份并切换」才会在校验其余文件后替换它。
 

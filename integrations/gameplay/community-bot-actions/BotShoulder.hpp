@@ -10,6 +10,7 @@
 #include "BotMedical.hpp"
 #include "BotContact.hpp"
 #include "BotRoute.hpp"
+#include "BotObjectiveRoute.hpp"
 #include "BotProbeBoundary.hpp"
 #include "BotFlank.hpp"
 #include "BotAimCorrection.hpp"
@@ -66,7 +67,13 @@ struct Seat {
     bool followingMark{};
     Identity patrolWaypoint{}, reportedModule{};
     Time steeringAt{}, steeringUntil{}, nextHatch{};
-    FVector steering{};
+    FVector steeringEnd{}, objectiveGoal{}, samplePosition{}, approachPortal{};
+    bool usePortal{}, assignedPortal{};
+    bool objectiveRunner{};
+    brt::objective::Planner objectivePath{};
+    Identity objectiveId{}, enteredId{}, avoidId{};
+    Time avoidUntil{}, progressSince{}, preferFallbackUntil{};
+    unsigned approachAttempt{};
     bool practiceMoved{};
 };
 inline bool Valid(UObject* o) { return o && UKismetSystemLibrary::IsValid(o); }
@@ -590,55 +597,186 @@ inline void MovingRouteHatch(APBAIController* ai, APBCharacter* pawn, Seat& slot
     slot.nextHatch=(std::max)(slot.nextHatch,now+std::chrono::milliseconds(650));
 }
 
+inline FVector ObjectiveEntry(APBCapturableZoneV2* zone,FVector from,unsigned attempt) {
+    auto* mesh=zone->CollisionStaticMesh;
+    if(!Valid(mesh))return zone->K2_GetActorLocation();
+    FVector center{},extent{},nearest{}; float radius=0;
+    UKismetSystemLibrary::GetComponentBounds(mesh,&center,&extent,&radius);
+    if(!(radius>0) || !brt::bot_pod::WorldPoint(center.X,center.Y,center.Z))return zone->K2_GetActorLocation();
+    if(attempt){
+        constexpr float directions[][3]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        const auto& direction=directions[(attempt-1)%6];
+        from={center.X+direction[0]*radius*2,center.Y+direction[1]*radius*2,center.Z+direction[2]*radius*2};
+    }
+    if(mesh->GetClosestPointOnCollision(from,&nearest,{})<=0)return center;
+    // 从真实碰撞体的近表面向内取样。凹形网格只接受在碰撞体内的点。
+    for(float fraction:{.22f,.12f,.05f}){
+        const FVector entry{nearest.X+(center.X-nearest.X)*fraction,nearest.Y+(center.Y-nearest.Y)*fraction,nearest.Z+(center.Z-nearest.Z)*fraction};
+        FVector checked{};
+        if(mesh->GetClosestPointOnCollision(entry,&checked,{})==0)return entry;
+    }
+    return center;
+}
+// 从 Dusty A 占领体反向按角色尺寸扫掠得到的两侧舱门、门内停留点和外部汇入点。
+// 顺序由舱内向外。每个角色在现场只选可见的更靠内航点，实际移动仍走碰撞与推力。
+inline bool DustyCabinWaypoint(APBCharacter* pawn, APBCapturableZoneV2* zone, FVector from, FVector& goal) {
+    auto* mesh=zone->CollisionStaticMesh;
+    if(!Valid(mesh) || !Valid(mesh->StaticMesh) || zone->ZoneName.ToString()!="A" ||
+        mesh->StaticMesh->GetName()!="Mehs_Env_DMTN_Dusty1FPoint")return false;
+    static const FVector nodes[]={
+        {2448,4894,2594},{3468,4554,3138},{3468,4962,3070},
+        {2448,4758,2594},{3400,4486,3138},{3468,5030,3206},
+        {2448,4690,2594},{2448,4622,2594},{3400,4486,3274},
+        {2176,4758,2526},{1904,4826,2662},{2448,4690,2390},
+        {3400,4418,3750},{3468,5030,3410},
+        {3700,4850,1710},{5450,3540,1480},{3000,2000,3000},
+        {6100,3400,950},{-400,5030,2700},{3060,8400,2700},{3060,5030,7200},
+        {3000,1000,5500},{5200,7000,5300},{0,2000,800}};
+    static const auto profile=brt::bot_birth::Name("Pawn");
+    const float radius=Valid(pawn->CapsuleComponent)?pawn->CapsuleComponent->GetScaledCapsuleRadius():55.f;
+    TArray<AActor*> ignore{};
+    for(const auto& node:nodes){
+        if(DistanceSq(from,node)<30.f*30.f)continue;
+        FHitResult hit{};
+        UKismetSystemLibrary::SphereTraceSingleByProfile(pawn,from,node,radius,profile,false,ignore,EDrawDebugTrace::None,&hit,true,{},{},0);
+        if(!hit.bBlockingHit && !hit.bStartPenetrating){goal=node;return true;}
+    }
+    return false;
+}
+struct CapturePortal { FVector inside{}, outside{}; };
+// 对复合占领体，从各碰撞盒内部反向检查能容纳角色的出入口；同一房间、同一区只构建一次。
+inline const CapturePortal* CaptureApproach(APBCharacter* pawn,APBCapturableZoneV2* zone,FVector from,unsigned attempt) {
+    struct Entry { Identity id{}; std::array<CapturePortal,24> portals{}; int size{}, probe{}; };
+    static std::array<Entry,16> entries{}; static unsigned next{};
+    const auto id=Id(zone);
+    Entry* cache=nullptr;
+    for(auto& e:entries)if(e.id==id){cache=&e;break;}
+    if(!cache){cache=&entries[next++%entries.size()];*cache={};cache->id=id;}
+    auto* mesh=zone->CollisionStaticMesh;
+    if(!Valid(mesh)||!Valid(mesh->StaticMesh)||!Valid(mesh->StaticMesh->BodySetup))return nullptr;
+    const auto& boxes=mesh->StaticMesh->BodySetup->AggGeom.BoxElems;
+    if(boxes.Num()<1 || boxes.Num()>24)return nullptr;
+    const auto transform=mesh->K2_GetComponentToWorld();
+    const auto profile=brt::bot_birth::Name("Pawn"); TArray<AActor*> ignore{};
+    for(int budget=0;cache->probe<boxes.Num()*74 && cache->size<int(cache->portals.size()) && budget<10;++budget){
+        const int sample=cache->probe++;
+        const int box=sample%boxes.Num(),ray=sample/boxes.Num();
+        const FVector seed=UKismetMathLibrary::TransformLocation(transform,boxes[box].Center);
+        const int axis=ray%6;
+        const float z=1.f-2.f*(ray+.5f)/74.f, radius=std::sqrt(1.f-z*z);
+        const float phi=float(ray)*2.39996323f;
+        const FVector d=ray<6?FVector{axis==0?1.f:axis==1?-1.f:0,axis==2?1.f:axis==3?-1.f:0,axis==4?1.f:axis==5?-1.f:0}:FVector{radius*std::cos(phi),radius*std::sin(phi),z};
+        const FVector via{seed.X+d.X*2600,seed.Y+d.Y*2600,seed.Z+d.Z*2600};
+        FHitResult hit{};
+        UKismetSystemLibrary::SphereTraceSingleByProfile(pawn,seed,via,45,profile,false,ignore,EDrawDebugTrace::None,&hit,true,{},{},0);
+        const float length=hit.bBlockingHit?hit.Distance-90.f:2600.f;
+        if(hit.bStartPenetrating || length<700)continue;
+        const FVector outside{seed.X+d.X*length,seed.Y+d.Y*length,seed.Z+d.Z*length};
+        cache->portals[cache->size++]={seed,outside};
+    }
+    if(!cache->size)return nullptr;
+    const CapturePortal* best=nullptr;float score=1.e30f;
+    for(int i=0;i<cache->size;++i){
+        const auto& portal=cache->portals[(i+attempt)%cache->size];
+        const float dist=DistanceSq(from,portal.outside);
+        if(!best || (attempt==0 && dist<score)){best=&portal;score=dist;}
+    }
+    return best;
+}
 inline void PracticeSteer(APBAIController* ai, APBCharacter* pawn, const TArray<APBCapturableZoneV2*>& zones,
                          Seat& slot, bool free, bool hasNavigation, bool usesHatches, Time now) {
-    if(!free || !Valid(ai->Blackboard) ||
-        !Valid(pawn->PBPlayerState) || pawn->GetGameTimeSinceCreation()<1.f){slot.steeringUntil={};return;}
-    const auto status=ai->GetMoveStatus();
-    if(status!=EPathFollowingStatus::Idle)slot.steeringUntil={};
-    if(now<slot.steeringAt)return;
-    slot.steeringAt=now+std::chrono::milliseconds(650);
-    slot.steeringUntil={};
-    const auto from=pawn->K2_GetActorLocation();
-    if(status!=EPathFollowingStatus::Idle)return;
-    const auto camp=pawn->PBPlayerState->GetCampID();
-    APBCapturableZoneV2* target=nullptr;
-    float best=1.e9f;
-    for(auto* zone:zones){
-        if(!Valid(zone) || !zone->bIsActived || zone->GetOccupationCampID()==camp)continue;
-        if(zone->IsPlayerIn(pawn->PBPlayerState))return;
-        const float distance=DistanceSq(from,zone->K2_GetActorLocation());
-        if(distance<best){target=zone;best=distance;}
+    if(!free || !Valid(ai->Blackboard) || !Valid(pawn->PBPlayerState) || zones.Num()>16 ||
+       pawn->GetGameTimeSinceCreation()<1.f || zones.Num()==0){
+        slot.steeringUntil={};slot.progressSince={};slot.objectiveId={};return;
     }
-    if(!target)return;
-    const auto goal=target->K2_GetActorLocation();
-    if(best<=150.f*150.f || !brt::bot_pod::WorldPoint(goal.X,goal.Y,goal.Z))return;
-    if(hasNavigation &&
-        ai->MoveToLocation(goal,180,false,true,false,false,{},false)==EPathFollowingRequestResult::RequestSuccessful){
+    if(now<slot.steeringAt)return;
+    slot.steeringAt=now+std::chrono::milliseconds(270);
+    slot.steeringUntil={};
+    const FVector from=pawn->K2_GetActorLocation();
+    const auto camp=pawn->PBPlayerState->GetCampID();
+    APBCapturableZoneV2* target=nullptr; float best=1.e30f;
+    for(auto* z:zones){
+        if(!Valid(z) || !z->bIsActived || z->GetOccupationCampID()==camp)continue;
+        if(z->IsPlayerIn(pawn->PBPlayerState)){
+            if(!(slot.enteredId==Id(z))){
+                slot.enteredId=Id(z);
+                slot.approachAttempt=0;
+                ServerLog("[BRT-BOTS] objective overlap "+z->ZoneName.ToString()+" team="+std::to_string(BotTeam(ai)));
+            }
+            if(ai->GetMoveStatus()==EPathFollowingStatus::Moving)ai->StopMovement();
+            if(Valid(pawn->CharacterMovement) && DistanceSq(pawn->GetVelocity(),{})>25.f*25.f)
+                pawn->CharacterMovement->StopMovementImmediately();
+            slot.progressSince={}; slot.objectiveId={};return;
+        }
+        if(slot.avoidUntil>now && Id(z)==slot.avoidId)continue;
+        float d=DistanceSq(from,z->K2_GetActorLocation());
+        if(Id(z)==slot.objectiveId)d*=.7f;
+        if(d<best){best=d;target=z;}
+    }
+    slot.enteredId={};
+    if(!target){slot.progressSince={};slot.objectiveId={};return;}
+    const auto identity=Id(target);
+    const auto* portal=CaptureApproach(pawn,target,from,slot.approachAttempt);
+    if(!(slot.objectiveId==identity) || (portal && !slot.assignedPortal)){
+        slot.objectiveId=identity;slot.objectiveGoal=ObjectiveEntry(target,from,slot.approachAttempt);slot.usePortal=false;slot.assignedPortal=portal!=nullptr;
+        if(portal){slot.approachPortal=portal->outside;slot.objectiveGoal=portal->inside;slot.usePortal=true;}
+        slot.objectivePath.Clear();slot.progressSince={};slot.preferFallbackUntil={};
+    }
+    if(slot.usePortal && DistanceSq(from,slot.approachPortal)<200.f*200.f){
+        slot.usePortal=false;slot.objectivePath.Clear();slot.progressSince={};
+    }
+    FVector goal=slot.usePortal?slot.approachPortal:slot.objectiveGoal;
+    DustyCabinWaypoint(pawn,target,from,goal);
+    if(!brt::bot_pod::WorldPoint(goal.X,goal.Y,goal.Z))return;
+    if(slot.progressSince==Time{} || DistanceSq(from,slot.samplePosition)>110.f*110.f){
+        slot.progressSince=now;slot.samplePosition=from;
+    }
+    if(now-slot.progressSince>std::chrono::seconds(12)){
+        ++slot.approachAttempt;slot.objectiveId={};slot.avoidId=identity;
+        slot.avoidUntil=now+std::chrono::seconds(3);return;
+    }
+    const bool stale=now-slot.progressSince>std::chrono::seconds(3);
+    const auto status=ai->GetMoveStatus();
+    if(status!=EPathFollowingStatus::Idle){
+        if(!stale || status!=EPathFollowingStatus::Moving)return;
+        ai->StopMovement();slot.preferFallbackUntil=now+std::chrono::seconds(8);
+    }
+    if(hasNavigation && !stale && now>=slot.preferFallbackUntil &&
+       ai->MoveToLocation(goal,40,false,true,false,false,{},false)==EPathFollowingRequestResult::RequestSuccessful){
         ai->Blackboard->SetValueAsVector(MoveGoal(),goal);
         ai->Blackboard->SetValueAsBool(MoveReached(),false);
         return;
     }
-    // 无飞行导航的图仍可用实际角色移动靠近据点。只选无遮挡的短段，碰撞由原版处理。
-    const auto del=brt::bot_route::Vec{goal.X-from.X,goal.Y-from.Y,goal.Z-from.Z};
-    const float step=(std::min)(450.f,std::sqrt(best));
-    const auto forward=brt::bot_route::Unit(del);
-    const auto side=brt::bot_route::Unit(brt::bot_route::Cross(forward,std::abs(forward.z)<.85f?brt::bot_route::Vec{0,0,1}:brt::bot_route::Vec{0,1,0}));
-    const auto up=brt::bot_route::Cross(side,forward);
-    const brt::bot_route::Vec alternatives[]={forward,brt::bot_route::Plus(forward,side),brt::bot_route::Plus(forward,brt::bot_route::Scale(side,-1)),
-        brt::bot_route::Plus(forward,up),brt::bot_route::Plus(forward,brt::bot_route::Scale(up,-1)),side,brt::bot_route::Scale(side,-1),up,brt::bot_route::Scale(up,-1)};
-    for(size_t i=0;i<std::size(alternatives);++i){
-        const auto dir=brt::bot_route::Unit(alternatives[i]);
-        const FVector end{from.X+dir.x*step,from.Y+dir.y*step,from.Z+dir.z*step};
-        const auto hit=TraceRoute(pawn,from,end);
-        if(usesHatches && i==0 && TryRouteHatch(pawn,hit,slot,now))return;
-        if(hit.bBlockingHit || hit.bStartPenetrating)continue;
-        slot.steering={dir.x,dir.y,dir.z};slot.steeringUntil=now+std::chrono::milliseconds(850);
-        if(!slot.practiceMoved){slot.practiceMoved=true;ServerLog("[BRT-BOTS] practice objective fallback team="+std::to_string(BotTeam(ai)));}
+    using RouteVector = brt::bot_route::Vec;
+    const RouteVector here{from.X,from.Y,from.Z}, dest{goal.X,goal.Y,goal.Z};
+    const float distance=brt::objective::Distance(here,dest);
+    if(distance<25){
+        // 到达候选点却没有触发占领时，允许改选其他据点并稍后从新的方向再试。
+        ++slot.approachAttempt;slot.avoidId=identity;slot.avoidUntil=now+std::chrono::seconds(5);slot.objectiveId={};return;
+    }
+    const float traceRadius=Valid(pawn->CapsuleComponent)?std::clamp(pawn->CapsuleComponent->GetScaledCapsuleRadius(),25.f,100.f):34.f;
+    bool hatchOpened=false;
+    auto clear=[&](RouteVector a,RouteVector b){
+        static const auto profile=brt::bot_birth::Name("Pawn");TArray<AActor*> ignore{};
+        FHitResult hit{};
+        UKismetSystemLibrary::SphereTraceSingleByProfile(pawn,{a.x,a.y,a.z},{b.x,b.y,b.z},traceRadius,profile,false,ignore,EDrawDebugTrace::None,&hit,true,{},{},0);
+        if(!hit.bBlockingHit && !hit.bStartPenetrating)return true;
+        if(!hatchOpened && usesHatches && brt::objective::Distance(a,here)<1.f && hit.Distance<=300.f)hatchOpened=TryRouteHatch(pawn,hit,slot,now);
+        return false;
+    };
+    const auto waypoint=slot.objectivePath.Next(here,dest,240.f,clear);
+    if(!waypoint){
+        slot.steeringEnd={slot.objectivePath.anchor.x,slot.objectivePath.anchor.y,slot.objectivePath.anchor.z};
+        slot.steeringUntil=now+std::chrono::milliseconds(400);
+        if(slot.objectivePath.exhausted){
+            ++slot.approachAttempt;slot.avoidId=identity;slot.avoidUntil=now+std::chrono::seconds(8);slot.objectiveId={};
+        }
         return;
     }
+    slot.steeringEnd={waypoint->x,waypoint->y,waypoint->z};
+    slot.steeringUntil=now+std::chrono::milliseconds(550);
+    if(!slot.practiceMoved){slot.practiceMoved=true;ServerLog("[BRT-BOTS] practice objective fallback team="+std::to_string(BotTeam(ai)));}
 }
-
 inline void Tick(UWorld* world) {
     static thread_local Time scan{};
     static thread_local Identity room{};
@@ -651,6 +789,8 @@ inline void Tick(UWorld* world) {
     static thread_local bool practice=false;
     static thread_local bool hasNavigation=false;
     static thread_local bool usesHatches=false;
+    struct ZoneState { Identity id{}; int owner=-1, occupant=-1; };
+    static thread_local std::array<ZoneState,16> zoneState{};
     const auto now = Clock::now();
     if(practice && world && world->AuthorityGameMode && room==Id(world->AuthorityGameMode)){
         auto* mode=static_cast<APBGameMode*>(world->AuthorityGameMode);
@@ -659,8 +799,21 @@ inline void Tick(UWorld* world) {
             auto* ai=static_cast<APBAIController*>(FWeakObjectPtr{seat.ai.index,seat.ai.serial}.Get());
             auto* pawn=static_cast<APBCharacter*>(FWeakObjectPtr{seat.pawn.index,seat.pawn.serial}.Get());
             if(ai && pawn && ai->Pawn==pawn && pawn->IsAlive() && !pawn->IsSnapping() &&
-               !pawn->IsFiring() && ai->GetMoveStatus()==EPathFollowingStatus::Idle)
-                pawn->AddMovementInput(seat.steering,1.f,false);
+               (seat.objectiveRunner || !pawn->IsFiring()) && ai->GetMoveStatus()==EPathFollowingStatus::Idle)
+                {
+                const auto pos=pawn->K2_GetActorLocation();
+                const brt::bot_route::Vec delta{seat.steeringEnd.X-pos.X,seat.steeringEnd.Y-pos.Y,seat.steeringEnd.Z-pos.Z};
+                const auto velocity=pawn->GetVelocity();
+                const float distance=std::sqrt(brt::bot_route::Dot(delta,delta));
+                const float speed=(std::min)(400.f,distance*1.5f);
+                const auto desired=brt::bot_route::Scale(brt::bot_route::Unit(delta),speed);
+                const brt::bot_route::Vec correction{desired.x-velocity.X,desired.y-velocity.Y,desired.z-velocity.Z};
+                const float difference=std::sqrt(brt::bot_route::Dot(correction,correction));
+                if(difference>4.f){
+                    const auto d=brt::bot_route::Unit(correction);
+                    pawn->AddMovementInput({d.x,d.y,d.z},(std::min)(1.f,difference/85.f),false);
+                }
+            }
         }
     }
     if (now < scan || !world || !Valid(world->AuthorityGameMode) ||
@@ -672,7 +825,7 @@ inline void Tick(UWorld* world) {
     const auto roomId = Id(mode);
     if (roomId.serial <= 0) return;
     if (!(room == roomId)) {
-        seats={}; reserved={}; teamIds={-1,-1}; nextRoster={}; nextTeamRecon={}; flanks={}; room=roomId;
+        seats={}; zoneState={}; reserved={}; teamIds={-1,-1}; nextRoster={}; nextTeamRecon={}; flanks={}; room=roomId;
         const auto name=mode->Class->GetName();
         practice=brt::bots::IsPracticeRoom(mode) && (name=="PBGameMode_Capture_BP_C" ||
             name=="PBGameMode_Capture_PVE_BP_C" || name=="BP_PBGameMode_Hardcore_C" || name=="PBGameMode_Conquest_BP_C");
@@ -685,7 +838,16 @@ inline void Tick(UWorld* world) {
     if(practice && mode->IsRoundInProgress()){
         auto* manager=static_cast<UPBWorldManagerV2*>(USubsystemBlueprintLibrary::GetWorldSubsystem(mode,UPBWorldManagerV2::StaticClass()));
         if(Valid(manager))zones=manager->GetCapturableZoneArray();
+        for(int i=0;i<zones.Num() && i<16;++i){
+            auto* z=zones[i]; if(!Valid(z))continue;
+            auto& prior=zoneState[i];
+            if(!(prior.id==Id(z))){prior={};prior.id=Id(z);}
+            if(prior.owner==z->OccupationCampID && prior.occupant==z->OccupyingCampID)continue;
+            prior.owner=z->OccupationCampID;prior.occupant=z->OccupyingCampID;
+            ServerLog("[BRT-BOTS] objective state "+z->ZoneName.ToString()+" owner="+std::to_string(prior.owner)+" occupying="+std::to_string(prior.occupant));
+        }
     }
+    std::array<int,2> objectiveSeats{};
     const bool planRoster=now>=nextRoster;
     if(planRoster){
         nextRoster=now+std::chrono::seconds(1);
@@ -804,19 +966,22 @@ inline void Tick(UWorld* world) {
         const auto mark=!sensed && (unseen>=2500 || slot->followingMark) ? ReconPoint(world,pawn) : std::optional<FVector>{};
         const bool wounded=brt::bot_pod::Damaged(pawn->GetAirTightnessPercentage());
         const bool available=quiet && !sensed && !wounded && !slot->held.serial && !slot->preparing.serial;
+        // 据点模式中每队保留两名跑点位，移动时继续使用原生射击、索敌、受伤和碰撞判断。
+        const bool runner=practice && zones.Num()>0 && teamSlot>=0 && teamSlot<2 && objectiveSeats[teamSlot]++<2 && !pawn->IsSnapping();
+        slot->objectiveRunner=runner;
         bool flanking=false;
         if(teamSlot>=0){
             auto& flank=flanks[teamSlot];
             if(visible && (aimed || gunBusy)){
                 flank.cover=aiId;flank.coverAt=pawn->K2_GetActorLocation();flank.contact=slot->lastVisualPoint;flank.supplied=now;
             }
-            flanking=SideRoute(world,ai,pawn,*slot,flank,team,available && !damageAlert,now,level);
+            flanking=SideRoute(world,ai,pawn,*slot,flank,team,available && !runner && !damageAlert,now,level);
         }
-        if(!flanking)ApproachMark(ai,pawn,*slot,mark,available,now);
-        Maneuver(ai,pawn,*slot,aimed || gunBusy,now);
+        if(!flanking && !runner)ApproachMark(ai,pawn,*slot,mark,available,now);
+        Maneuver(ai,pawn,*slot,runner || aimed || gunBusy,now);
         if(usesHatches && available && !slot->hook.serial && mode->IsRoundInProgress())
             MovingRouteHatch(ai,pawn,*slot,now);
-        if(practice)PracticeSteer(ai,pawn,zones,*slot,available && !flanking && !mark && !damageAlert && !slot->hook.serial,hasNavigation,usesHatches,now);
+        if(practice)PracticeSteer(ai,pawn,zones,*slot,(runner || (available && !flanking && !mark && !damageAlert)) && !slot->hook.serial,hasNavigation,usesHatches,now);
         if (slot->held.serial) {
             if (now < slot->release) continue;
             for (auto* l : { vehicle->LeftLauncher, vehicle->RightLauncher })

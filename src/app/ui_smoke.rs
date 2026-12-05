@@ -520,7 +520,7 @@ fn offscreen_payload_switch_requires_explicit_confirmation() -> Result<()> {
     assert!(!ui.get_app_dialog_error(), "{}", ui.get_app_dialog_text());
     assert_eq!(ui.get_install_progress_percent(), "100%");
     assert!(ui.get_install_progress_detail().contains(".brt-payload-backups"));
-    assert_eq!(fs::read(&payload)?, fs::read(bundle.join("components/gameplay/live68/Payload.dll"))?);
+    assert_eq!(fs::read(&payload)?, fs::read(bundle.join("components/gameplay/live69/Payload.dll"))?);
     let backups = fs::read_dir(target.join(".brt-payload-backups"))?
         .collect::<std::io::Result<Vec<_>>>()?;
     assert_eq!(backups.len(), 1);

@@ -19,7 +19,7 @@ if (Test-Path -LiteralPath $zipPath) { throw "已有同名玩家包：$zipPath�
 $guide = 'BRT-玩家安装指南.html'
 $guidePath = Join-Path $out $guide
 $body = (ConvertFrom-Markdown -LiteralPath $guideSource).Html
-if ($version -in '19.20.43','19.20.44','19.20.45','19.20.46','19.20.47','19.20.48','19.20.49','19.20.50','19.20.51','19.20.52','19.20.53','19.20.54','19.20.55','19.20.56','19.20.57','19.20.58','19.20.59','19.20.60','19.20.61','19.20.62','19.20.63','19.20.64','19.20.65','19.20.66','19.20.67','19.20.68') {
+if ($version -in '19.20.43','19.20.44','19.20.45','19.20.46','19.20.47','19.20.48','19.20.49','19.20.50','19.20.51','19.20.52','19.20.53','19.20.54','19.20.55','19.20.56','19.20.57','19.20.58','19.20.59','19.20.60','19.20.61','19.20.62','19.20.63','19.20.64','19.20.65','19.20.66','19.20.67','19.20.68','19.20.69') {
     # 下列联机章节来自尚未合并的上一轮草稿；候选包只展示与实装一致的房间契约。
     $lines=Get-Content -LiteralPath $guideSource -Encoding utf8
     $guideLines=$lines | Where-Object { $_ -notmatch '若手动关闭高级设置里的「无网卡模式」' }
@@ -54,6 +54,7 @@ if ([version]$version -ge [version]'19.20.35') {
         '19.20.47' { 'live50', '7d1edf74c0868efa42a32505220c2169fd2081b17abaa9152acd4348adc19fe6' }
         '19.20.48' { 'live51', '34ad2c934de604acb265a1ec2b513071dada7ba91d5859196dc1d4ce4dce97a5' }
         '19.20.49' { 'live52', '2cb2456cfba8a936212ac89e52e4c5c426bba295128e85f187a4b98e0b03b047' }
+        '19.20.69' { 'live69', 'eac6f1faf51d2dc53b0a1810b5ba10cbc179d608155cc9c14f2910342ec47c2b' }
         { $_ -in '19.20.67','19.20.68' } { 'live68', '9965ed2cf183d7a5c18928d92d20c76ed75cacacae352f3ca76160475b292b29' }
         { $_ -in '19.20.64','19.20.65','19.20.66' } { 'live67', '89a542afa5a37399a44da96fe3a8b3313aec6e1c8bd2bffcf1f98b124c9cc7c3' }
         '19.20.63' { 'live66', 'b03484a5ed1aeea9dea2e2899ebb84e2550f33da955766d944b6a4ba8219dd29' }
@@ -77,7 +78,7 @@ if ([version]$version -ge [version]'19.20.35') {
     }
     $files["components/gameplay/$label/Payload.dll"] = (Resolve-Path -LiteralPath $GameplayComponent).Path
 }
-if ($version -in '19.20.41','19.20.42','19.20.43','19.20.44','19.20.45','19.20.46','19.20.47','19.20.48','19.20.49','19.20.50','19.20.51','19.20.52','19.20.53','19.20.54','19.20.55','19.20.56','19.20.57','19.20.58','19.20.59','19.20.60','19.20.61','19.20.62','19.20.63','19.20.64','19.20.65','19.20.66','19.20.67','19.20.68'){
+if ($version -in '19.20.41','19.20.42','19.20.43','19.20.44','19.20.45','19.20.46','19.20.47','19.20.48','19.20.49','19.20.50','19.20.51','19.20.52','19.20.53','19.20.54','19.20.55','19.20.56','19.20.57','19.20.58','19.20.59','19.20.60','19.20.61','19.20.62','19.20.63','19.20.64','19.20.65','19.20.66','19.20.67','19.20.68','19.20.69'){
     if (!$OfflineDirectory) {throw 'Use prepare-offline-deps.ps1 and specify its output directory.'}
     foreach($pin in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'offline-components.sha256')){
         if ($pin -cnotmatch '^([a-f0-9]{64})  (base|server|node)\.zip$'){throw 'Invalid offline dependency pin'}
@@ -102,8 +103,8 @@ foreach ($name in @('probe-secondary.patch','retail-weapon-defaults.patch','reta
 foreach ($name in @('session-progress.cjs','session-progress.patch','ready-room.cjs','ready-room.patch','region-catalog.patch','region-qos.patch','local-ticket.patch','menu-trace.cjs')) {
     $files["components/native-menu/$name"] = Join-Path $root "integrations/native-menu/$name"
 }
-if ($version -in '19.20.43','19.20.44','19.20.45','19.20.46','19.20.47','19.20.48','19.20.49','19.20.50','19.20.51','19.20.52','19.20.53','19.20.54','19.20.55','19.20.56','19.20.57','19.20.58','19.20.59','19.20.60','19.20.61','19.20.62','19.20.63','19.20.64','19.20.65','19.20.66','19.20.67','19.20.68') { $files['工具箱联机说明.md'] = Join-Path $root 'docs/BRT-ROOM-DIRECTORY.md' }
-if ($version -in "19.20.44","19.20.45","19.20.46","19.20.47","19.20.48","19.20.49","19.20.50","19.20.51","19.20.52","19.20.53","19.20.54","19.20.55","19.20.56","19.20.57","19.20.58","19.20.59","19.20.60","19.20.61","19.20.62","19.20.63","19.20.64","19.20.65","19.20.66","19.20.67","19.20.68") { $files["BRT-$version-更新日志.md"] = Join-Path $root "docs/BRT-$version.md" }
+if ($version -in '19.20.43','19.20.44','19.20.45','19.20.46','19.20.47','19.20.48','19.20.49','19.20.50','19.20.51','19.20.52','19.20.53','19.20.54','19.20.55','19.20.56','19.20.57','19.20.58','19.20.59','19.20.60','19.20.61','19.20.62','19.20.63','19.20.64','19.20.65','19.20.66','19.20.67','19.20.68','19.20.69') { $files['工具箱联机说明.md'] = Join-Path $root 'docs/BRT-ROOM-DIRECTORY.md' }
+if ($version -in "19.20.44","19.20.45","19.20.46","19.20.47","19.20.48","19.20.49","19.20.50","19.20.51","19.20.52","19.20.53","19.20.54","19.20.55","19.20.56","19.20.57","19.20.58","19.20.59","19.20.60","19.20.61","19.20.62","19.20.63","19.20.64","19.20.65","19.20.66","19.20.67","19.20.68","19.20.69") { $files["BRT-$version-更新日志.md"] = Join-Path $root "docs/BRT-$version.md" }
 $manifest = Join-Path $out 'SHA256SUMS.txt'
 $files['components/party-match/party-lobby.cjs'] = Join-Path $root 'integrations/party-match/party-lobby.cjs'
 $lines = foreach ($item in $files.GetEnumerator()) { '{0}  {1}' -f (Get-FileHash -LiteralPath $item.Value).Hash.ToLowerInvariant(), $item.Key }
