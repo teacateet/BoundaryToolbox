@@ -447,9 +447,10 @@ impl AppController {
         let target = match self.require_target() {
             Ok(target) => target,
             Err(error) => {
+                self.append_log(&format!("[{}] [INSTALL] 无法选择游戏目录：{error:#}", core::now_text()));
                 self.show_error_dialog(
                     self.tr("安装", "Install", "インストール"),
-                    &error.to_string(),
+                    &format!("{error:#}"),
                 );
                 return;
             }

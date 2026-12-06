@@ -1,72 +1,151 @@
-import { ComboBox } from "std-widgets.slint";
-import { Caption, Command, Value } from "workbench.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { Caption, Command, Divider, Value } from "workbench.slint";
 import { Txt } from "foundation.slint";
 import { I18n } from "../i18n.slint";
 
 export component TutorialOverlay inherits Rectangle {
-    in property <int> step: 1;
+    in property <int> step;
     in property <int> language-mode;
+    in property <bool> interactive: true;
     in property <bool> has-target;
-    in property <bool> is-admin;
+    in property <string> target-text;
+    in property <string> status-text;
     in property <string> feedback-group;
     in property <bool> feedback-copied;
     callback language-changed(int);
     callback copy-feedback();
-    callback target_clicked(int);
-    callback next_clicked();
-    callback skip_clicked();
-    callback finish_clicked();
+    callback begin-guide();
+    callback install();
+    callback browse();
+    callback redetect();
+    callback close-guide(rooms: bool);
 
-    background: #080d10bc;
+    // 按真实布局获取控件中心，缩放或切换语言后仍能验证鼠标点击。
+    public pure function action-center(action: int) -> Point {
+        if action == 1 { return { x: secondary.absolute-position.x + secondary.width / 2, y: secondary.absolute-position.y + secondary.height / 2 }; }
+        if action == 2 { return { x: folder.absolute-position.x + folder.width / 2, y: folder.absolute-position.y + folder.height / 2 }; }
+        if action == 3 { return { x: detect.absolute-position.x + detect.width / 2, y: detect.absolute-position.y + detect.height / 2 }; }
+        if action == 4 { return { x: copy.absolute-position.x + copy.width / 2, y: copy.absolute-position.y + copy.height / 2 }; }
+        return { x: primary.absolute-position.x + primary.width / 2, y: primary.absolute-position.y + primary.height / 2 };
+    }
+
+    // 进度及确认弹窗画在本组件上方；隐藏卡片时仍截住弹窗空白处的点击。
+    background: root.interactive ? #080d10bc : transparent;
     TouchArea {}
-    private property <[string]> notes: [
-        I18n.tr("选择界面语言。安装遇到问题可联系反馈群。", "Choose your language. Contact the QQ group for installation help.", "表示言語を選択してください。導入の相談は QQ グループへ。"),
-        I18n.tr("确认 Steam 游戏目录，点「安装社区环境」。依赖已随完整 ZIP 提供，可以离线安装。", "Select your Steam game folder and install the included components. No download is needed.", "Steam のゲームフォルダーを選び、同梱の環境を導入します。オフラインで導入できます。"),
-        I18n.tr("启用本机人机匹配后，进入原版大厅选择难度。地图自动轮换。", "Enable local PvE matchmaking, then choose the difficulty in the game lobby. Maps rotate automatically.", "ローカル PvE マッチを有効にして、ロビーで難易度を選択します。マップは自動で切り替わります。"),
-        I18n.tr("双方连接同一 Tailscale 网络或共享房主设备。房主点「Tailscale 开房并复制地址」，发送地址后进入房间。同一 Wi-Fi 也可用局域网开房。", "Connect both PCs to one tailnet or share the host device. Host with Tailscale, send the copied address, then enter. Use Host LAN on the same LAN.", "同じ Tailscale ネットワークに入るかホスト端末を共有し、Tailscale でルームを開きます。コピーしたアドレスを送り、入室してください。同じ LAN では LAN ルームも使えます。"),
-        I18n.tr("朋友复制邀请，在「房间」点「粘贴并加入」。游玩时保持工具箱打开。", "Friends copy the invite and click Paste and join in Rooms. Keep the toolbox open while playing.", "フレンドは招待をコピーし、「ルーム」で「貼り付けて参加」を押します。プレイ中はツールを開いたままにしてください。")
-    ];
-    private property <[string]> actions: [
-        I18n.tr("开始设置", "Get started", "設定を始める"),
-        I18n.tr("安装社区环境", "Install components", "環境を導入"),
-        I18n.tr("下一步", "Next", "次へ"),
-        I18n.tr("联机 · 房间", "Multiplayer · Rooms", "マルチ · ルーム"),
-        I18n.tr("完成", "Finish", "完了")
-    ];
     panel := Rectangle {
-        width: min(504px, parent.width - 32px);
-        height: form.preferred-height;
+        visible: root.interactive;
+        width: min(580px, parent.width - 24px);
+        height: min(344px, parent.height - 24px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        border-radius: 4px; border-width: 1px; border-color: #63716c; background: #192121;
-        form := VerticalLayout {
-            padding: 16px; spacing: 12px;
+        background: #192121;
+        border-radius: 4px;
+        border-color: #63716c;
+        border-width: 1px;
+        VerticalLayout {
+            padding: panel.width < 470px ? 14px : 20px;
+            spacing: 10px;
             HorizontalLayout {
-                Txt { text: I18n.tr("安装向导", "Setup guide", "導入ガイド"); color: #f5eee4; font-size: 20px; font-weight: 700; horizontal-stretch: 1; }
-                Caption { text: root.step + " / 5"; }
+                height: 24px; spacing: 10px;
+                Caption { text: I18n.tr("安装向导", "Setup guide", "導入ガイド"); color: #ffbd70; horizontal-stretch: 1; }
+                Caption { text: root.step + " / 3"; color: #aebdb7; }
             }
-            Value { text: root.notes[root.step - 1]; min-height: 40px; }
-            if root.step == 1 : HorizontalLayout {
-                Caption { text: I18n.tr("界面语言", "Language", "表示言語"); horizontal-stretch: 1; }
-                ComboBox { width: 150px; model: ["Auto", "中文", "English", "日本語"];
-                    current-index: root.language-mode + 1;
-                    selected(_) => { root.language-changed(self.current-index - 1); }
+            HorizontalLayout {
+                height: 3px; spacing: 4px;
+                Rectangle { horizontal-stretch: 1; background: #ffbd70; }
+                Rectangle { horizontal-stretch: 1; background: root.step >= 2 ? #ffbd70 : #394441; }
+                Rectangle { horizontal-stretch: 1; background: root.step >= 3 ? #ffbd70 : #394441; }
+            }
+            // 长路径及低分辨率只滚动说明，目录和安装按钮始终在屏内。
+            details := ScrollView {
+                vertical-stretch: 1;
+                viewport-width: self.visible-width;
+                viewport-height: max(self.visible-height, body.preferred-height);
+                horizontal-scrollbar-policy: always-off;
+                body := VerticalLayout {
+                    width: details.visible-width; height: self.preferred-height;
+                    alignment: start; spacing: 7px;
+                    Txt {
+                        text: root.step == 1 ? I18n.tr("设置工具箱", "Set up your toolbox", "ツールを設定")
+                            : root.step == 2 ? I18n.tr("确认游戏目录", "Confirm your game folder", "ゲームフォルダーの確認")
+                            : I18n.tr("社区环境已安装", "Community components installed", "コミュニティ環境を導入しました");
+                        color: #f5eee4; font-size: 20px; font-weight: 700; wrap: word-wrap;
+                    }
+                    if root.step == 1 : Value { text: I18n.tr(
+                        "先选择界面语言。下一步会检查《边境》的安装目录；确认后再写入文件。退出后可从「出发」重新打开向导。",
+                        "Choose your language. Next, confirm where Boundary is installed before any files are written. You can reopen this guide from Play.",
+                        "表示言語を選びます。次に Boundary のインストール先を確認してからファイルを書き込みます。ガイドは「出撃」から再度開けます。"); }
+                    if root.step == 1 : HorizontalLayout {
+                        height: 32px; spacing: 8px;
+                        Caption { text: I18n.tr("界面语言", "Language", "表示言語"); horizontal-stretch: 1; }
+                        ComboBox { width: 134px; enabled: root.interactive;
+                            model: ["Auto", "中文", "English", "日本語"]; current-index: root.language-mode + 1;
+                            selected(_) => { root.language-changed(self.current-index - 1); }
+                        }
+                    }
+                    if root.step == 2 : Caption {
+                        text: root.has-target ? I18n.tr("将安装到：", "Install to:", "インストール先：")
+                            : I18n.tr("尚未找到有效的游戏目录", "No valid game folder yet", "有効なゲームフォルダーが未指定です");
+                        color: root.has-target ? #9ce0c3 : #ffbd70; wrap: word-wrap;
+                    }
+                    if root.step == 2 && root.has-target : Value { text: root.target-text; color: #eef2ed; }
+                    if root.step == 2 : Value { text: root.has-target ? I18n.tr(
+                        "确认路径无误后点击「安装社区环境」。若发现另一套社区组件，工具箱会先询问是否备份并切换。",
+                        "Check the path, then select Install components. If another community package is found, you will be asked before switching it.",
+                        "パスを確認して「環境を導入」を押してください。別のコミュニティ環境がある場合は、バックアップと切り替えの前に確認します。") : I18n.tr(
+                        "点击「选择游戏目录」，粘贴 Steam 中《边境》的游戏根目录或 Binaries\\Win64 目录。不要选工具箱自己的目录。",
+                        "Choose the game folder and paste Boundary’s Steam folder or its Binaries\\Win64 folder, not the toolbox folder.",
+                        "「ゲームフォルダーを選択」で Steam の Boundary フォルダーまたは Binaries\\Win64 を貼り付けます。ツール自身のフォルダーではありません。"); }
+                    if root.step == 2 && !root.has-target && root.status-text != "" : Value { text: root.status-text; color: #aebdb7; }
+                    if root.step == 3 : Value { text: I18n.tr("安装目录：", "Installed to: ", "インストール先：") + root.target-text; }
+                    if root.step == 3 : Value { text: I18n.tr(
+                        "单人游玩：在「出发」启用「本机人机匹配」，进入原版大厅选择难度。",
+                        "Solo: on Play, enable local PvE matchmaking. Launch the game lobby and choose a difficulty.",
+                        "ソロ： 「出撃」でローカル PvE マッチを有効にし、ゲームロビーで難易度を選びます。"); }
+                    if root.step == 3 : Value { text: I18n.tr(
+                        "和朋友游玩：在「房间」建房并分享邀请，好友点「粘贴并加入」。游玩时保持工具箱打开。",
+                        "With friends: host a room and share the invite. Friends select Paste and join in Rooms. Keep the toolbox open while playing.",
+                        "フレンドと遊ぶにはルームを作って招待を共有し、相手は「貼り付けて参加」を押します。プレイ中はツールを開いたままにしてください。"); }
                 }
             }
-            if root.step == 1 : HorizontalLayout {
-                Value { text: I18n.tr("反馈 QQ 群", "Feedback QQ group", "サポート QQ") + "  " + root.feedback-group; }
-                Command { label: root.feedback-copied ? I18n.tr("已复制", "Copied", "コピー済み") : I18n.tr("复制群号", "Copy number", "番号をコピー"); clicked => { root.copy-feedback(); } }
+            Rectangle {
+                visible: root.step == 1 || root.step == 2;
+                height: root.step == 3 ? 0px : 36px;
+                Rectangle {
+                    visible: root.step == 1;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Value { text: I18n.tr("反馈 QQ 群", "Support QQ group", "サポート QQ") + "  " + root.feedback-group; }
+                        copy := Command { label: root.feedback-copied ? I18n.tr("已复制", "Copied", "コピー済み") : I18n.tr("复制群号", "Copy number", "番号をコピー"); enabled: root.interactive && root.step == 1; clicked => { root.copy-feedback(); } }
+                    }
+                }
+                Rectangle {
+                    visible: root.step == 2;
+                    HorizontalLayout {
+                        spacing: 8px; alignment: start;
+                        folder := Command { label: I18n.tr("选择游戏目录", "Choose game folder", "ゲームフォルダーを選択"); enabled: root.interactive && root.step == 2; clicked => { root.browse(); } }
+                        detect := Command { label: I18n.tr("重新检测", "Detect again", "再検出"); enabled: root.interactive && root.step == 2; clicked => { root.redetect(); } }
+                    }
+                }
             }
-            HorizontalLayout { spacing: 8px;
-                Command { label: I18n.tr("退出向导", "Exit guide", "ガイドを閉じる"); clicked => { root.skip_clicked(); } }
+            Divider {}
+            HorizontalLayout {
+                height: 36px; spacing: 8px;
+                secondary := Command {
+                    label: root.step == 3 ? I18n.tr("打开房间页", "Open Rooms", "ルームを開く") : I18n.tr("退出向导", "Exit guide", "ガイドを閉じる");
+                    enabled: root.interactive; clicked => { root.close-guide(root.step == 3); }
+                }
                 Rectangle { horizontal-stretch: 1; }
-                if root.step == 2 : Command { label: I18n.tr("稍后安装", "Install later", "後で導入"); clicked => { root.next_clicked(); } }
-                Command { label: root.actions[root.step - 1]; emphasis: true;
-                    enabled: root.step != 2 || (root.has-target && root.is-admin);
+                primary := Command {
+                    emphasis: true;
+                    label: root.step == 1 ? I18n.tr("开始设置", "Get started", "設定を始める")
+                        : root.step == 2 ? I18n.tr("安装社区环境", "Install components", "環境を導入")
+                        : I18n.tr("返回出发页", "Go to Play", "出撃画面へ");
+                    enabled: root.interactive && (root.step != 2 || root.has-target);
                     clicked => {
-                        if root.step == 5 { root.finish_clicked(); }
-                        else if root.step == 3 { root.next_clicked(); }
-                        else { root.target_clicked(root.step); }
+                        if root.step == 1 { root.begin-guide(); }
+                        else if root.step == 2 { root.install(); }
+                        else if root.step == 3 { root.close-guide(false); }
                     }
                 }
             }

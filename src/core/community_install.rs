@@ -60,7 +60,77 @@ fn check(cancel: &InstallCancelToken) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{process::Command, sync::Arc};
+    use std::{process::Command, sync::{Arc, Mutex}};
+
+    fn capturing_core(home: &Path) -> (InstallerCore, Arc<Mutex<Vec<String>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let output = log.clone();
+        (InstallerCore {
+            runtime_dir: home.into(),
+            installer_home: home.into(),
+            logger: Arc::new(move |line| output.lock().unwrap().push(line)),
+            github_proxy_prefix: Default::default(),
+            network_proxy_url: Default::default(),
+        }, log)
+    }
+
+    #[test]
+    fn failure_and_cancellation_are_distinct_in_the_install_log() -> Result<()> {
+        let home = std::env::temp_dir().join(format!("brt-install-trace-{}", Uuid::new_v4()));
+        let target = home.join("Win64");
+        let (core, log) = capturing_core(&home);
+        let progress: ProgressReporter = Arc::new(|_| {});
+        let error = core.install_community(&target, progress.clone(), InstallCancelToken::new(), None).unwrap_err();
+        assert!(log.lock().unwrap().last().unwrap().contains(&format!("[INSTALL] 安装失败：{error:#}")));
+        fs::create_dir_all(&target)?;
+        let exe = target.join(crate::core::GAME_EXE);
+        fs::write(&exe, b"not executed")?;
+        let cancel = InstallCancelToken::new();
+        cancel.cancel();
+        let error = core.install_community(&target, progress, cancel, None).unwrap_err();
+        assert!(log.lock().unwrap().last().unwrap().contains(&format!("[INSTALL] 已收到取消请求，安装未完成：{error:#}")));
+        fs::remove_file(exe)?;
+        fs::remove_dir(target)?;
+        fs::remove_dir(home)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a retail executable and the extracted offline BRT player package"]
+    fn verified_packages_then_staging_failure_log_exact_path_without_writing_game() -> Result<()> {
+        let source = PathBuf::from(std::env::var_os("BOUNDARY_QA_WIN64").context("Missing BOUNDARY_QA_WIN64")?);
+        let bundle = PathBuf::from(std::env::var_os("BOUNDARY_QA_BUNDLE_DIR").context("Missing BOUNDARY_QA_BUNDLE_DIR")?);
+        let home = std::env::temp_dir().join(format!("brt-stage-trace-{}", Uuid::new_v4()));
+        let target = home.join("Win64");
+        fs::create_dir_all(&target)?;
+        let exe = target.join(crate::core::GAME_EXE);
+        fs::copy(source.join(crate::core::GAME_EXE), &exe)?;
+        let scratch = home.join("install");
+        fs::write(&scratch, b"qa regular file")?;
+        let (mut core, log) = capturing_core(&home);
+        core.runtime_dir = bundle;
+        let error = core.install_community(&target, Arc::new(|_| {}), InstallCancelToken::new(), None).unwrap_err();
+        assert!(error.downcast_ref::<io::Error>().is_some());
+        assert!(error.to_string().contains(&format!("无法创建工具箱暂存目录：{}", scratch.display())));
+        let lines = log.lock().unwrap();
+        let marks = ["离线包校验通过：base.zip", "离线包校验通过：server.zip", "离线包校验通过：node.zip", "准备工具箱暂存目录", "[INSTALL] 安装失败："];
+        let mut seen = lines.iter();
+        for mark in marks {
+            assert!(seen.any(|line| line.contains(mark)), "missing phase: {mark}");
+        }
+        assert!(lines.last().unwrap().contains(&format!("{error:#}")));
+        assert!(lines.iter().all(|line| !line.contains("安装完成")));
+        println!("{}", lines.join("\n"));
+        assert_eq!(fs::read_dir(&target)?.count(), 1);
+        assert_eq!(hash(&exe)?, hash(&source.join(crate::core::GAME_EXE))?);
+        assert_eq!(fs::read(&scratch)?, b"qa regular file");
+        fs::remove_file(scratch)?;
+        fs::remove_file(exe)?;
+        fs::remove_dir(target)?;
+        fs::remove_dir(home)?;
+        Ok(())
+    }
+
     #[test]
     fn missing_or_corrupt_offline_component_fails_without_fetching() -> Result<()> {
         let root = std::env::temp_dir().join(format!("brt-dep-{}", Uuid::new_v4()));
@@ -181,7 +251,8 @@ mod tests {
 }
 fn hash(path: &Path) -> Result<String> {
     let mut sha = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut sha)?;
+    let mut file = File::open(path).with_context(|| format!("无法打开待校验文件：{}", path.display()))?;
+    io::copy(&mut file, &mut sha).with_context(|| format!("无法读取待校验文件：{}", path.display()))?;
     Ok(format!("{:x}", sha.finalize()))
 }
 fn present(root: &Path) -> bool {
@@ -233,27 +304,27 @@ fn verified_archive(path: &Path, expected: &str, cancel: &InstallCancelToken) ->
     let mut buffer = [0u8; 64 * 1024];
     loop {
         check(cancel)?;
-        let read = file.read(&mut buffer)?;
+        let read = file.read(&mut buffer).with_context(|| format!("无法读取离线组件：{}", path.display()))?;
         if read == 0 { break; }
         sha.update(&buffer[..read]);
     }
     ensure!(format!("{:x}", sha.finalize()) == expected,
         "离线组件 {name} 校验失败。请重新解压完整玩家 ZIP，再点「安装社区环境」。");
-    file.rewind()?;
+    file.rewind().with_context(|| format!("无法重新定位离线组件：{}", path.display()))?;
     Ok(file)
 }
 
 fn extract(
-    archives: Vec<File>,
+    archives: Vec<(&str, File)>,
     stage: &Path,
     cancel: &InstallCancelToken,
 ) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    for (group, file) in archives.into_iter().enumerate() {
-        let mut z = ZipArchive::new(file)?;
+    for (group, (archive_name, file)) in archives.into_iter().enumerate() {
+        let mut z = ZipArchive::new(file).with_context(|| format!("无法打开 ZIP：{archive_name}"))?;
         for i in 0..z.len() {
             check(cancel)?;
-            let mut entry = z.by_index(i)?;
+            let mut entry = z.by_index(i).with_context(|| format!("无法读取 {archive_name} 条目 #{i}"))?;
             if entry.is_dir() {
                 continue;
             }
@@ -270,8 +341,10 @@ fn extract(
             );
             let rel = PathBuf::from(name);
             let dest = stage.join(&rel);
-            fs::create_dir_all(dest.parent().unwrap())?;
-            io::copy(&mut entry, &mut File::create_new(&dest)?)?;
+            let parent = dest.parent().unwrap();
+            fs::create_dir_all(parent).with_context(|| format!("无法创建解压目录：{}", parent.display()))?;
+            let mut out = File::create_new(&dest).with_context(|| format!("无法创建暂存文件：{}", dest.display()))?;
+            io::copy(&mut entry, &mut out).with_context(|| format!("无法将 {archive_name} 解压到 {}", dest.display()))?;
             files.push(rel);
         }
     }
@@ -306,11 +379,11 @@ fn pending(target: &Path, stage: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf
             match fs::symlink_metadata(&path) {
                 Ok(meta) => ensure!(!linked(&meta), "组件路径含重定向：{}", path.display()),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => break,
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(e).with_context(|| format!("无法检查现有组件路径：{}", path.display())),
             }
         }
         let dest = target.join(rel);
-        if dest.try_exists()? {
+        if dest.try_exists().with_context(|| format!("无法检查现有组件：{}", dest.display()))? {
             ensure!(dest.is_file(), "路径不是文件：{}", dest.display());
             if rel == Path::new("ServerLauncher/serverconfig.json") {
                 continue;
@@ -342,7 +415,7 @@ fn ensure_parents(path: &Path, created: &mut Vec<PathBuf>) -> Result<()> {
         return Ok(());
     }
     ensure_parents(path.parent().context("无效目录")?, created)?;
-    fs::create_dir(path)?;
+    fs::create_dir(path).with_context(|| format!("无法创建游戏组件目录：{}", path.display()))?;
     created.push(path.to_path_buf());
     Ok(())
 }
@@ -359,10 +432,11 @@ fn publish<T>(
             check(cancel)?;
             let dest = target.join(rel);
             ensure_parents(dest.parent().unwrap(), &mut dirs)?;
-            let mut source = File::open(stage.join(rel))?;
-            let mut out = File::create_new(&dest)?;
+            let src = stage.join(rel);
+            let mut source = File::open(&src).with_context(|| format!("无法读取暂存组件：{}", src.display()))?;
+            let mut out = File::create_new(&dest).with_context(|| format!("无法创建游戏组件：{}", dest.display()))?;
             made.push(dest);
-            io::copy(&mut source, &mut out)?;
+            io::copy(&mut source, &mut out).with_context(|| format!("无法写入游戏组件：{}", target.join(rel).display()))?;
         }
         check(cancel)?;
         finish()
@@ -386,13 +460,31 @@ impl InstallerCore {
         cancel: InstallCancelToken,
         confirmed_payload_sha256: Option<&str>,
     ) -> Result<String> {
-        validate_win64_path(target)?;
+        let result = self.install_community_inner(target, progress, &cancel, confirmed_payload_sha256);
+        match &result {
+            Ok(_) => self.log("[INSTALL] 安装完成。"),
+            // 已经记录等待确认；这不是安装失败，UI 仍需收到原错误类型。
+            Err(error) if error.is::<PayloadSwitchRequired>() => {}
+            Err(error) if cancel.is_cancelled() => self.log(format!("[INSTALL] 已收到取消请求，安装未完成：{error:#}")),
+            Err(error) => self.log(format!("[INSTALL] 安装失败：{error:#}")),
+        }
+        result
+    }
+
+    fn install_community_inner(
+        &self,
+        target: &Path,
+        progress: ProgressReporter,
+        cancel: &InstallCancelToken,
+        confirmed_payload_sha256: Option<&str>,
+    ) -> Result<String> {
         self.log(format!("[INSTALL] 检查游戏安装：{}", target.display()));
+        validate_win64_path(target)?;
         ensure!(
             target.join(super::GAME_EXE).is_file() && !linked(&fs::symlink_metadata(target)?),
             "请选择游戏本体所在的 Win64 目录"
         );
-        check(&cancel)?;
+        check(cancel)?;
         let bundled = live47::validated_bundle(&self.runtime_dir, target)?;
         let payload = live47::inspect(target)?;
         if let Some(expected) = confirmed_payload_sha256 {
@@ -430,31 +522,36 @@ impl InstallerCore {
         for (index, pin) in OFFLINE_PINS.lines().enumerate() {
             let (digest, name) = pin.split_once("  ").context("无效的内置组件清单")?;
             notify(index as f32 / 4.0, "校验随包离线组件", name);
-            archives.push(verified_archive(&source.join(name), digest, &cancel)?);
+            archives.push((name, verified_archive(&source.join(name), digest, cancel)?));
             self.log(format!("[INSTALL] 离线包校验通过：{name}"));
         }
         let scratch = self.installer_home.join("install");
-        fs::create_dir_all(&scratch)?;
+        self.log(format!("[INSTALL] 准备工具箱暂存目录：{}", scratch.display()));
+        fs::create_dir_all(&scratch).with_context(|| format!("无法创建工具箱暂存目录：{}", scratch.display()))?;
         let stage = scratch.join(format!("stage-{}", Uuid::new_v4()));
 
-        fs::create_dir(&stage)?;
+        fs::create_dir(&stage).with_context(|| format!("无法创建本次安装的暂存目录：{}", stage.display()))?;
         let result = (|| -> Result<String> {
             notify(0.77, "校验安装文件", "正在检查现有组件与档案。");
-            let mut files = extract(archives, &stage, &cancel)?;
+            self.log("[INSTALL] 正在解压离线组件到暂存目录。");
+            let mut files = extract(archives, &stage, cancel)?;
             if payload.is_some() {
                 files.retain(|p| p != Path::new("Payload.dll"));
             } else {
-                fs::copy(&bundled, stage.join("Payload.dll"))?;
+                fs::copy(&bundled, stage.join("Payload.dll")).with_context(|| format!("无法将玩法组件复制到暂存目录：{}", stage.display()))?;
                 ensure!(hash(&stage.join("Payload.dll"))? == live47::SHA, "玩法组件校验失败");
             }
+            self.log(format!("[INSTALL] 正在检查游戏目录中的现有组件与冲突：{}", target.display()));
             let add = pending(target, &stage, &files)?;
             if files.iter().any(|p| p == Path::new(VERSION_MARKER))
                 && !add.iter().any(|p| p == Path::new(VERSION_MARKER)) {
                 self.log("[INSTALL] 保留已有 ProjectRebound 版本标记；按实际运行文件检查兼容性。");
             }
-            check(&cancel)?;
+            check(cancel)?;
             notify(0.90, "安装社区组件", "仅补齐缺失文件，保留现有房间配置。");
-            let backup = publish(&stage, target, &add, &cancel, || {
+            self.log(format!("[INSTALL] 准备向游戏目录补齐 {} 个文件。", add.len()));
+            let backup = publish(&stage, target, &add, cancel, || {
+                self.log("[INSTALL] 正在回读安装结果和检查玩法组件。");
                 ensure!(present(target), "安装目录的文件在操作期间发生变化，请重新检查");
                 live47::finish(target, &bundled, payload.as_deref())
             })?;
@@ -471,7 +568,9 @@ impl InstallerCore {
             }
             Ok(obsolete::finish(message, target, &self.runtime_dir, &bundled))
         })();
-        let _ = fs::remove_dir_all(&stage);
+        if let Err(error) = fs::remove_dir_all(&stage) {
+            self.log(format!("[INSTALL] 未能清理暂存目录 {}：{error}", stage.display()));
+        }
         result
     }
 }

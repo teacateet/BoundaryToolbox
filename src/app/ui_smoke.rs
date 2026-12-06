@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 
@@ -324,26 +324,48 @@ fn offline_no_tun_preference_allows_local_pve_lobby_preflight() -> Result<()> {
     ui.set_vnt_no_tun(true);
     assert!(!ui.get_vnt_running());
     ui.show()?;
-    frame(&window, 640, 480);
+    let rendered = frame(&window, 640, 480);
     assert!(!ui.get_show_app_dialog());
-    click(&window, 135., 302.);
+    // 用主按钮的橙色填充定位，首页提示的高度可随语言或窗口宽度变化。
+    let y = (180..465).find(|&y| {
+        rendered.as_slice()[y * 640 + 100] == slint::Rgb8Pixel::new(0xff, 0xb7, 0x65)
+    }).expect("launch lobby action must be visible");
+    click(&window, 135., y as f32 + 15.);
     assert!(ui.get_show_app_dialog() && ui.get_app_dialog_error());
     assert_eq!(ui.get_app_dialog_text().as_str(), expected);
     ui.hide()?;
     Ok(())
 }
 
+fn click_guide(ui: &AppWindow, w: &MinimalSoftwareWindow, action: i32) {
+    let center = ui.invoke_tutorial_action_center(action);
+    click(w, center.x, center.y);
+}
+
 #[test]
-fn setup_guide_finishes_on_friend_rooms_without_requiring_advanced_networking() -> Result<()> {
+fn setup_guide_standard_user_can_select_a_folder_and_retry_without_false_success() -> Result<()> {
     let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(w.clone())))?;
     let ui = AppWindow::new()?;
     let controller = AppController::new(ui.clone_strong())?;
-    controller.borrow().stop_background.store(true, Ordering::Relaxed);
+    let home = std::env::temp_dir().join(format!("brt-wizard-ui-{}", uuid::Uuid::new_v4()));
+    {
+        let mut c = controller.borrow_mut();
+        c.stop_background.store(true, Ordering::Relaxed);
+        Arc::make_mut(&mut c.core).installer_home = home.clone();
+        c.is_admin = false;
+        c.app_prefs.tutorial_completed = false;
+        c.initialize_tutorial_state();
+    }
+    ui.set_is_admin(false);
     AppController::bind_callbacks(&controller);
-    seed(&ui);
-    ui.set_language(0);
-    ui.set_servers_loading(true);
+    let installs = Rc::new(std::cell::Cell::new(0u32));
+    let detects = Rc::new(std::cell::Cell::new(0u32));
+    // 本用例只验证按钮路由；下方随包用例使用未替换的安装回调及真实文件。
+    let seen = Rc::clone(&installs);
+    ui.on_install_clicked(move || seen.set(seen.get() + 1));
+    let seen = Rc::clone(&detects);
+    ui.on_redetect_clicked(move || seen.set(seen.get() + 1));
     let weak = ui.as_weak();
     ui.on_copy_feedback_clicked(move || {
         servers::copy_feedback(&weak.unwrap(), |value| {
@@ -351,34 +373,51 @@ fn setup_guide_finishes_on_friend_rooms_without_requiring_advanced_networking() 
             Ok(())
         }).unwrap();
     });
+
     ui.show()?;
-    frame(&w, 640, 480);
-    click(&w, 543., 392.);
-    assert!(ui.get_tutorial_active());
-    frame(&w, 640, 480);
-    click(&w, 509., 283.);
-    assert!(ui.get_feedback_copied());
-    // 用离屏渲染的面板下缘定位操作行，文案换行不会改变点击目标。
-    for (step, x, next, page) in [
-        (1, 520., 2, 0),
-        (2, 410., 3, 0),
-        (3, 520., 4, 0),
-        (4, 520., 5, 2),
-        (5, 520., 0, 2),
-    ] {
-        assert_eq!(ui.get_tutorial_step(), step);
-        let pixels = frame(&w, 640, 480);
-        let bottom = (0..480).rev()
-            .find(|y| pixels.as_slice()[y * 640 + 319] == slint::Rgb8Pixel::new(25, 33, 33))
-            .expect("visible tutorial panel");
-        click(&w, x, bottom as f32 - 30.);
-        frame(&w, 640, 480);
-        assert_eq!((ui.get_tutorial_step(), ui.get_page()), (next, page), "step {step}");
-        assert!(!ui.get_show_github_proxy_dialog());
+    for (language, width, height) in [(0, 640, 480), (1, 980, 600), (2, 640, 480)] {
+        ui.set_language(language);
+        ui.set_has_target(false);
+        assert!(ui.get_tutorial_active() && ui.get_tutorial_step() == 1);
+        frame(&w, width, height);
+        click_guide(&ui, &w, 4);
+        assert!(ui.get_feedback_copied());
+        click_guide(&ui, &w, 0);
+        assert_eq!(ui.get_tutorial_step(), 2);
+        frame(&w, width, height);
+        let previous = installs.get();
+        click_guide(&ui, &w, 0);
+        assert_eq!(installs.get(), previous, "a game folder is required");
+        click_guide(&ui, &w, 3);
+        assert_eq!(detects.get(), previous + 1);
+        click_guide(&ui, &w, 2);
+        assert!(ui.get_show_app_dialog() && ui.get_app_dialog_input());
+        ui.set_app_dialog_input_text("".into());
+        ui.invoke_app_dialog_primary();
+        assert!(ui.get_show_app_dialog() && !ui.get_has_target());
+        ui.invoke_app_dialog_secondary();
+        assert!(!ui.get_show_app_dialog() && ui.get_tutorial_step() == 2);
+
+        ui.set_has_target(true);
+        frame(&w, width, height);
+        click_guide(&ui, &w, 0);
+        assert_eq!(installs.get(), previous + 1, "no blanket admin requirement");
+        assert_eq!(ui.get_tutorial_step(), 2, "clicking is not completing");
+        click_guide(&ui, &w, 1);
+        assert!(!ui.get_tutorial_active() && ui.get_tutorial_step() == 0);
+        assert_eq!(ui.get_page(), 0);
+        if language == 0 {
+            // 已退出的玩家仍可在首页真实点击「安装向导」重新打开。
+            frame(&w, width, height);
+            click(&w, 573., 429.);
+            assert_eq!(ui.get_tutorial_step(), 1);
+        } else if language != 2 {
+            ui.set_tutorial_active(true);
+            ui.set_tutorial_step(1);
+        }
     }
-    assert!(!ui.get_tutorial_active());
-    assert!(!ui.get_busy());
     ui.hide()?;
+    fs::remove_dir_all(home)?;
     Ok(())
 }
 
@@ -450,6 +489,11 @@ fn workbench_snapshots_and_navigation() -> Result<()> {
             ui.set_tutorial_active(true);
             let pixels = frame(&w, width, height);
             image::save_buffer(dir.join(format!("setup-zh-{width}.png")), pixels.as_bytes(), width, height, image::ColorType::Rgb8)?;
+            for step in [2, 3] {
+                ui.set_tutorial_step(step);
+                let pixels = frame(&w, width, height);
+                image::save_buffer(dir.join(format!("setup-step{step}-zh-{width}.png")), pixels.as_bytes(), width, height, image::ColorType::Rgb8)?;
+            }
             ui.set_tutorial_active(false);
         }
     }
@@ -465,17 +509,31 @@ fn offscreen_payload_switch_requires_explicit_confirmation() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("Missing BOUNDARY_QA_BUNDLE_DIR"))?);
     let retail = PathBuf::from(std::env::var_os("BOUNDARY_QA_WIN64")
         .ok_or_else(|| anyhow::anyhow!("Missing BOUNDARY_QA_WIN64"))?);
+    run_offscreen_install(bundle, retail, false)
+}
+
+#[test]
+#[ignore = "requires the extracted player package and a copy of the retail EXE"]
+fn offscreen_wizard_installs_real_bundle_after_recoverable_failure() -> Result<()> {
+    let bundle = PathBuf::from(std::env::var_os("BOUNDARY_QA_BUNDLE_DIR").context("Missing BOUNDARY_QA_BUNDLE_DIR")?);
+    let retail = PathBuf::from(std::env::var_os("BOUNDARY_QA_WIN64").context("Missing BOUNDARY_QA_WIN64")?);
+    run_offscreen_install(bundle, retail, true)
+}
+
+fn run_offscreen_install(bundle: PathBuf, retail: PathBuf, wizard: bool) -> Result<()> {
     let root = std::env::temp_dir().join(format!("brt-switch-ui-{}", uuid::Uuid::new_v4()));
     let target = root.join("ProjectBoundary/Binaries/Win64");
     fs::create_dir_all(&target)?;
     fs::copy(retail.join(core::GAME_EXE), target.join(core::GAME_EXE))?;
     let payload = target.join("Payload.dll");
-    fs::write(&payload, b"QA unknown component")?;
+    // 向导失败/取消用干净目标；未知 DLL 会在解包之前优先弹出确认框。
+    if !wizard { fs::write(&payload, b"QA unknown component")?; }
 
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(window.clone())))?;
     let ui = AppWindow::new()?;
     let controller = AppController::new(ui.clone_strong())?;
+    let session_logs = controller.borrow().core.installer_home.join("logs");
     {
         let mut c = controller.borrow_mut();
         c.stop_background.store(true, Ordering::Relaxed);
@@ -484,10 +542,25 @@ fn offscreen_payload_switch_requires_explicit_confirmation() -> Result<()> {
         installer.installer_home = root.join("profile");
         c.app_prefs.language = i18n::LANGUAGE_ZH;
         c.sync_slint_language(i18n::LANGUAGE_ZH);
-        c.set_current_target(Some(target.clone()), "QA");
+        if wizard {
+            c.is_admin = false;
+            c.app_prefs.tutorial_completed = false;
+            c.initialize_tutorial_state();
+            ui.set_is_admin(false);
+        } else {
+            c.set_current_target(Some(target.clone()), "QA");
+        }
     }
     AppController::bind_callbacks(&controller);
     ui.show()?;
+    let install = || {
+        if wizard {
+            frame(&window, 640, 480);
+            click_guide(&ui, &window, 0);
+        } else {
+            ui.invoke_install_clicked();
+        }
+    };
     let wait = || {
         let deadline = std::time::Instant::now() + Duration::from_secs(90);
         while ui.get_busy() {
@@ -496,8 +569,44 @@ fn offscreen_payload_switch_requires_explicit_confirmation() -> Result<()> {
             thread::sleep(Duration::from_millis(10));
         }
     };
+    if wizard {
+        // 不是预先注入目标；从向导实际点击并提交游戏根目录，与玩家路径相同。
+        frame(&window, 640, 480);
+        click_guide(&ui, &window, 0);
+        assert_eq!(ui.get_tutorial_step(), 2);
+        frame(&window, 640, 480);
+        click_guide(&ui, &window, 2);
+        assert!(ui.get_show_app_dialog() && ui.get_app_dialog_input());
+        ui.set_app_dialog_input_text(root.to_string_lossy().as_ref().into());
+        ui.invoke_app_dialog_primary();
+        assert!(ui.get_has_target() && !ui.get_show_app_dialog(), "{}", ui.get_app_dialog_text());
+        let block = root.join("profile").join("install");
+        fs::create_dir_all(block.parent().unwrap())?;
+        fs::write(&block, b"QA: staging path is a regular file")?;
+        install();
+        assert!(ui.get_busy(), "real pointer must start the install worker");
+        wait();
+        assert!(ui.get_show_app_dialog() && ui.get_app_dialog_error());
+        assert!(ui.get_app_dialog_text().contains(&*block.to_string_lossy()), "{}", ui.get_app_dialog_text());
+        assert_eq!(ui.get_tutorial_step(), 2);
+        assert_eq!(fs::read_dir(&target)?.count(), 1);
+        println!("Wizard injected staging failure: {}", ui.get_app_dialog_text());
+        ui.invoke_app_dialog_primary();
+        ui.invoke_install_progress_closed();
+        fs::remove_file(block)?;
+
+        install();
+        ui.invoke_install_progress_cancelled();
+        wait();
+        assert_eq!(ui.get_tutorial_step(), 2);
+        assert!(ui.get_install_progress_title().contains("取消"));
+        assert_eq!(fs::read_dir(&target)?.count(), 1);
+        ui.invoke_install_progress_closed();
+        fs::write(&payload, b"QA unknown component")?;
+    }
     for cancel in [true, false] {
-        ui.invoke_install_clicked();
+        install();
+        assert!(ui.get_busy());
         wait();
         assert!(ui.get_show_app_dialog() && ui.get_app_dialog_confirm(), "{}", ui.get_app_dialog_text());
         assert!(!ui.get_install_progress_visible());
@@ -511,6 +620,7 @@ fn offscreen_payload_switch_requires_explicit_confirmation() -> Result<()> {
             ui.invoke_app_dialog_secondary();
             assert!(!ui.get_show_app_dialog() && !ui.get_busy());
             assert_eq!(fs::read_dir(&target)?.count(), 2);
+            if wizard { assert_eq!(ui.get_tutorial_step(), 2, "rejecting the switch must not advance"); }
         } else {
             ui.invoke_app_dialog_primary();
             assert!(!ui.get_show_app_dialog() && ui.get_busy());
@@ -525,6 +635,29 @@ fn offscreen_payload_switch_requires_explicit_confirmation() -> Result<()> {
         .collect::<std::io::Result<Vec<_>>>()?;
     assert_eq!(backups.len(), 1);
     assert_eq!(fs::read(backups[0].path().join("Payload.dll"))?, b"QA unknown component");
+    if wizard {
+        assert!(ui.get_install_progress_visible(), "player must see the 100% receipt");
+        assert_eq!(ui.get_tutorial_step(), 3);
+        println!("Wizard installed via pointer; 100% receipt: {}", ui.get_install_progress_detail());
+        // 验证真实 GUI 会话文件已落盘，而不是只看屏幕上的错误文案。
+        let match_file = fs::read_dir(session_logs)?.filter_map(|entry| entry.ok()).find_map(|entry| {
+            let path = entry.path();
+            if !path.file_name()?.to_str()?.ends_with(&format!("_{}.log", std::process::id())) { return None; }
+            let log = fs::read_to_string(&path).ok()?;
+            (log.contains(&*root.to_string_lossy()) && log.contains("[INSTALL] 安装失败")
+                && log.contains("[INSTALL] 已收到取消请求") && log.contains("[INSTALL] 安装完成")).then_some(path)
+        }).context("no matching GUI session with failure, cancellation and completion on disk")?;
+        if let Some(dir) = std::env::var_os("BOUNDARY_UI_CAPTURE").map(PathBuf::from) {
+            fs::create_dir_all(&dir)?;
+            fs::copy(&match_file, dir.join("wizard-install-session.log"))?;
+        }
+        println!("Verified persisted GUI install log: {}", match_file.display());
+        ui.invoke_install_progress_closed();
+        frame(&window, 640, 480);
+        click_guide(&ui, &window, 0);
+        assert!(!ui.get_tutorial_active() && !ui.get_busy() && ui.get_page() == 0);
+    }
     ui.hide()?;
+    fs::remove_dir_all(&root)?;
     Ok(())
 }

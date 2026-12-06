@@ -6,12 +6,14 @@ BRT 工具箱由 [teacateet](https://github.com/teacateet) 与 Codex 共同制�
 
 BRT 是为 Steam《边境》（Boundary）玩家制作的非官方 Windows 工具箱。它把社区组件安装、本机开房和原版大厅连在一起：你可以在大厅里选干员、调整配装，再用这套配装进入本机人机对局。压缩包不含游戏本体，需要先用拥有《边境》的 Steam 账号安装游戏。
 
-**[下载 Windows x64 玩家工具箱（ZIP，19.20.69 预览版）](https://github.com/teacateet/BoundaryToolbox/releases/download/v19.20.69/BRT-19.20.69-preview-win64.zip)** · [版本说明与校验值](https://github.com/teacateet/BoundaryToolbox/releases/tag/v19.20.69) · [玩家指南](docs/PLAYER_GUIDE.md) · [全部玩家版本](https://github.com/teacateet/BoundaryToolbox/releases)
+**[BRT 19.20.70 · Windows x64 玩家包与校验值](https://github.com/teacateet/BoundaryToolbox/releases/tag/v19.20.70)** · [玩家指南](docs/PLAYER_GUIDE.md) · [19.20.70 本地更新日志](docs/BRT-19.20.70.md) · [下载已公开的 Windows x64 玩家工具箱](https://github.com/teacateet/BoundaryToolbox/releases)
+
+公开 ZIP 与本次验收的 19.20.70 完全相同；已收到相同校验值的玩家不必重复下载。随包文档中的「本地验收」指封包时的验证阶段。
 
 ## 开始一局本机人机
 
 1. 确认已安装 Steam 版《边境》**Build 14530908**。退出游戏、旧工具箱和专服，把下载的 ZIP 完整解压到新文件夹。
-2. 打开新文件夹里的 `BRT.exe`，确认 Steam 游戏目录，点一次 **「安装社区环境」**。首次安装的依赖已随完整 ZIP 提供，不用再连接 GitHub 或 Node.js 官网。从旧版升级也要点这一步。看到 `live69` 已就绪或已安装后再继续。
+2. 打开新文件夹里的 `BRT.exe`。在安装向导或首页确认 Steam 游戏目录，再点一次 **「安装社区环境」**。普通用户可以安装到自己有写入权限的目录。首次安装的依赖已随完整 ZIP 提供，不用再连接 GitHub 或 Node.js 官网。从旧版升级也要点这一步。看到 `live69` 已就绪或已安装后再继续。
 3. 打开 **「本机人机匹配」→「进入原版大厅」**，在游戏里选 **「人机对战」** 和难度。首次提示选择地区时选「东亚（香港）」。点匹配后保持工具箱开着，等地图加载、角色出生。
 
 想和人机队友一起玩时，房主在游戏标题页按 `F9`，选择「友方人机补位 → 开启」。默认关闭，设置会记住，从下一场支持补位的本机 PvE 对局生效。

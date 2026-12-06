@@ -436,26 +436,14 @@ impl AppController {
         }
         {
             let controller = Rc::clone(controller);
-            app.on_tutorial_target_clicked(move |step| {
-                controller.borrow_mut().handle_tutorial_target_clicked(step);
+            app.on_tutorial_begin_clicked(move || {
+                controller.borrow().handle_tutorial_begin_clicked();
             });
         }
         {
             let controller = Rc::clone(controller);
-            app.on_tutorial_next_clicked(move || {
-                controller.borrow_mut().handle_tutorial_next_clicked();
-            });
-        }
-        {
-            let controller = Rc::clone(controller);
-            app.on_tutorial_skip_clicked(move || {
-                controller.borrow_mut().handle_tutorial_skip_clicked();
-            });
-        }
-        {
-            let controller = Rc::clone(controller);
-            app.on_tutorial_finish_clicked(move || {
-                controller.borrow_mut().handle_tutorial_finish_clicked();
+            app.on_tutorial_closed(move |rooms| {
+                controller.borrow_mut().handle_tutorial_closed(rooms);
             });
         }
         {
@@ -773,7 +761,6 @@ impl AppController {
 
         self.ui.set_feedback_copied(false);
         self.active_page.store(page, Ordering::Relaxed);
-        self.advance_tutorial_for_page(page);
         if page == 1 {
             self.refresh_port_rows_once();
         }

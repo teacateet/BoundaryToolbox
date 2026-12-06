@@ -104,6 +104,7 @@ export component AppWindow inherits Window {
         return rooms.mode-button-center(pve);
     }
     public pure function room-action-center(start: bool) -> Point { return rooms.room-action-center(start); }
+    public pure function tutorial-action-center(action: int) -> Point { return wizard.action-center(action); }
     in-out property <string> fixed_room_status: I18n.tr("待操作", "Idle", "待機中");
     in property <bool> fixed_room_running;
     in property <bool> fixed_room_error;
@@ -206,10 +207,8 @@ export component AppWindow inherits Window {
     callback app_dialog_tertiary();
     callback install_progress_closed();
     callback install_progress_cancelled();
-    callback tutorial_target_clicked(step: int);
-    callback tutorial_next_clicked();
-    callback tutorial_skip_clicked();
-    callback tutorial_finish_clicked();
+    callback tutorial_begin_clicked();
+    callback tutorial_closed(rooms: bool);
     callback window_drag_started();
     callback window_minimize_clicked();
     callback window_close_clicked();
@@ -462,6 +461,29 @@ export component AppWindow inherits Window {
             busy: root.busy;
         }
 
+        wizard := TutorialOverlay {
+            width: parent.width;
+            height: parent.height;
+            visible: root.tutorial_active && root.tutorial_step > 0;
+            interactive: self.visible && !root.busy && !root.install_progress_visible
+                && !root.show_app_dialog && !root.show_drive_dialog && !root.show_github_proxy_dialog
+                && !root.show_vnt_host_dialog && !root.show_mama_image;
+            step: root.tutorial_step;
+            language-mode: root.language_mode;
+            feedback-group: root.feedback_group;
+            feedback-copied: root.feedback_copied;
+            has-target: root.has_target;
+            target-text: root.target_text;
+            status-text: root.status_text;
+            language-changed(language) => { root.language_changed(language); }
+            copy-feedback => { root.copy_feedback_clicked(); }
+            begin-guide => { root.tutorial_begin_clicked(); }
+            browse => { root.browse_clicked(); }
+            redetect => { root.redetect_clicked(); }
+            install => { root.install_clicked(); }
+            close-guide(rooms) => { root.tutorial_closed(rooms); }
+        }
+
         if install_progress_visible : InstallProgressDialog {
             width: parent.width;
             height: parent.height;
@@ -536,21 +558,5 @@ export component AppWindow inherits Window {
             closed => { root.show_mama_image = false; }
         }
 
-        if root.tutorial_active && root.tutorial_step > 0 && !root.busy && !root.install_progress_visible && !root.show_drive_dialog && !root.show_app_dialog && !root.show_vnt_host_dialog && !root.show_mama_image : TutorialOverlay {
-            width: parent.width;
-            height: parent.height;
-            step: root.tutorial_step;
-            language-mode: root.language_mode;
-            feedback-group: root.feedback_group;
-            feedback-copied: root.feedback_copied;
-            language-changed(language) => { root.language_changed(language); }
-            copy-feedback => { root.copy_feedback_clicked(); }
-            has-target: root.has_target;
-            is-admin: root.is_admin;
-            target_clicked(step) => { root.tutorial_target_clicked(step); }
-            next_clicked => { root.tutorial_next_clicked(); }
-            skip_clicked => { root.tutorial_skip_clicked(); }
-            finish_clicked => { root.tutorial_finish_clicked(); }
-        }
     }
 }

@@ -4,6 +4,31 @@ import { Txt } from "../components/foundation.slint";
 import { Action, OptionSwitch } from "../components/controls.slint";
 import { I18n } from "../i18n.slint";
 
+component InstallPane inherits VerticalLayout {
+    in property <string> target-text;
+    in property <bool> has-target;
+    in property <bool> busy;
+    callback browse();
+    callback redetect();
+    callback source();
+    callback install();
+    callback guide();
+    spacing: 7px;
+    Txt { text: I18n.tr("游戏安装目录", "Game installation", "ゲームパス"); color: #afd5cc; font-size: 14px; height: 21px; }
+    Txt { text: root.target-text; color: #e0e5e0; font-size: 13px; wrap: char-wrap; min-height: 32px; }
+    HorizontalLayout {
+        spacing: 8px;
+        Command { label: I18n.tr("选择目录", "Browse", "選択"); enabled: !root.busy; clicked => { root.browse(); } }
+        Command { label: I18n.tr("重新检测", "Detect", "再検出"); enabled: !root.busy; clicked => { root.redetect(); } }
+        Command { label: "GitHub"; clicked => { root.source(); } }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Command { label: I18n.tr("安装社区环境", "Install components", "環境を導入"); emphasis: true; enabled: root.has-target && !root.busy; clicked => { root.install(); } }
+        Command { label: I18n.tr("安装向导", "Setup guide", "導入ガイド"); enabled: !root.busy; clicked => { root.guide(); } }
+    }
+}
+
 export component StartPage inherits Rectangle {
     in property <image> artwork;
     in property <bool> has-target;
@@ -24,11 +49,13 @@ export component StartPage inherits Rectangle {
     callback launch-pve-server-changed(bool);
     callback browse-clicked();
     callback redetect-clicked();
+    // 内容区比窗口窄 36 px；640 px 窗口保留原双栏布局。
+    private property <bool> stack-controls: root.width < 604px;
     scroll := ScrollView {
     viewport-width: self.visible-width;
-    viewport-height: max(self.visible-height, 338px);
+    viewport-height: max(self.visible-height, root.stack-controls ? body.min-height : 392px);
     horizontal-scrollbar-policy: always-off;
-    VerticalLayout {
+    body := VerticalLayout {
         width: scroll.visible-width; height: scroll.viewport-height;
         spacing: 10px;
         Rectangle {
@@ -44,6 +71,33 @@ export component StartPage inherits Rectangle {
                     padding-left: 20px; padding-right: 20px; spacing: 18px;
                     Image { width: 56px; source: @image-url("../../assets/brt-mark.svg"); image-fit: contain; }
                     Txt { text: "Boundary Resurrection Toolkit"; color: #eceee8; font-size: 21px; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
+                }
+            }
+        }
+        Rectangle {
+            height: root.width < 500px ? 82px : 60px;
+            background: #172322;
+            border-radius: 4px;
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px; spacing: 10px;
+                Rectangle {
+                    width: 40px;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width; height: 30px;
+                        border-width: 1px; border-color: #78a99d; border-radius: 4px;
+                        Txt { text: "F9"; color: #bce6d9; font-size: 17px; font-weight: 700;
+                            horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center; spacing: 2px;
+                    Txt { text: I18n.tr("游戏内 · 友方人机补位", "In-game · Friendly bot fill", "ゲーム内 · 味方ボット補充");
+                        color: #bce6d9; font-size: 14px; font-weight: 700; }
+                    Txt { text: I18n.tr("房主在游戏标题页按 F9，选择「开启」。下一场支持补位的本机 PvE 对局生效。",
+                            "Host: press F9 on the title screen and select 开启 (Enable). Applies to the next supported local PvE match.",
+                            "ホストはタイトル画面で F9 を押し、「开启」を選択。次の対応ローカル PvE 戦から有効です。");
+                        color: #d0d9d5; font-size: 13px; min-width: 0px; wrap: word-wrap; }
                 }
             }
         }
@@ -66,26 +120,22 @@ export component StartPage inherits Rectangle {
                     toggled(value) => { root.launch-pve-server = value; root.launch-pve-server-changed(value); }
                 }
             }
-            VerticalLayout {
-                spacing: 7px;
-                Txt { text: I18n.tr("游戏安装目录", "Game installation", "ゲームパス"); color: #afd5cc; font-size: 14px; height: 21px; }
-                Txt { text: root.target-text; color: #e0e5e0; font-size: 13px; wrap: char-wrap; min-height: 32px; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Command { label: I18n.tr("选择目录", "Browse", "選択"); enabled: !root.busy; clicked => { root.browse-clicked(); } }
-                    Command { label: I18n.tr("重新检测", "Detect", "再検出"); enabled: !root.busy; clicked => { root.redetect-clicked(); } }
-                    Command { label: "GitHub"; clicked => { root.community-source-clicked(); } }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Command { label: I18n.tr("安装社区环境", "Install components", "環境を導入"); emphasis: true; enabled: root.has-target && !root.busy; clicked => { root.install-clicked(); } }
-                    Command { label: I18n.tr("安装向导", "Setup guide", "導入ガイド"); enabled: !root.busy; clicked => { root.open-guide(); } }
-                }
+            if !root.stack-controls: InstallPane {
+                target-text: root.target-text; has-target: root.has-target; busy: root.busy;
+                browse => { root.browse-clicked(); } redetect => { root.redetect-clicked(); }
+                source => { root.community-source-clicked(); }
+                install => { root.install-clicked(); } guide => { root.open-guide(); }
             }
         }
-        HorizontalLayout { height: 36px; spacing: 10px;
+        if root.stack-controls: InstallPane {
+            target-text: root.target-text; has-target: root.has-target; busy: root.busy;
+            browse => { root.browse-clicked(); } redetect => { root.redetect-clicked(); }
+            source => { root.community-source-clicked(); }
+            install => { root.install-clicked(); } guide => { root.open-guide(); }
+        }
+        HorizontalLayout { height: 36px; spacing: root.width < 500px ? 5px : 10px;
             Caption { text: I18n.tr("界面语言", "Language", "表示言語"); }
-            ComboBox { width: 120px; model: ["Auto", "中文", "English", "日本語"];
+            ComboBox { width: root.width < 500px ? 96px : 120px; model: ["Auto", "中文", "English", "日本語"];
                 current-index: root.language-mode + 1;
                 selected(_) => { root.language-changed(self.current-index - 1); }
             }
