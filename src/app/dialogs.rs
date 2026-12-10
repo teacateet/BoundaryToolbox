@@ -57,22 +57,6 @@ impl AppController {
         self.pending_dialog_action = action;
     }
 
-    pub(super) fn show_payload_switch_dialog(&mut self, target: PathBuf, sha256: String) {
-        self.ui.set_status_text(self.tr("等待确认", "Awaiting confirmation", "確認待ち").into());
-        let description = self.tr(
-            "检测到其他社区的组件或未知版本。切换后，旧社区的连接或玩法可能不再可用。BRT 会先校验其他组件，再备份旧 Payload.dll 到游戏目录的 .brt-payload-backups，并安装随包版本。取消不会修改游戏目录。",
-            "An unrecognized community component is installed. Switching may disable the previous community's connection or gameplay. BRT will verify the other components, back up Payload.dll in .brt-payload-backups, then install the bundled version. Cancel leaves the game folder unchanged.",
-            "未認識のコミュニティコンポーネントが見つかりました。切り替えると以前の接続やプレイ機能が使えなくなることがあります。他のファイルを検証し、Payload.dll を .brt-payload-backups にバックアップしてから同梱版を導入します。キャンセルすると変更しません。",
-        );
-        self.show_confirm_dialog(
-            self.tr("切换社区玩法组件？", "Switch community component?", "コンポーネントを切り替えますか？"),
-            &format!("{description}\n\n{}", target.display()),
-            self.tr("备份并切换", "Back up and switch", "バックアップして切り替え"),
-            self.tr("取消", "Cancel", "キャンセル"),
-            PendingDialogAction::SwitchInstallPayload { target, sha256 },
-        );
-    }
-
     /// 显示应用内手动路径输入弹窗。
     pub(super) fn show_path_dialog(&mut self, initial: &str) {
         self.show_app_dialog(
@@ -134,16 +118,8 @@ impl AppController {
         match action {
             PendingDialogAction::None => self.hide_app_dialog(),
             PendingDialogAction::ManualPathInput => self.confirm_manual_path_from_dialog(),
-            PendingDialogAction::SwitchInstallPayload { target, sha256 } => {
-                self.hide_app_dialog();
-                self.start_install_for(target, Some(sha256));
-            }
             PendingDialogAction::DownloadUpdate { result } => {
-                if result.pr_is_newer {
-                    self.start_install();
-                } else {
-                    self.start_update_download(result);
-                }
+                self.start_update_download(result);
             }
             PendingDialogAction::CloseApplication => self.close_window_now(),
             PendingDialogAction::LaunchWithConflicts {
@@ -160,9 +136,6 @@ impl AppController {
 
     /// 处理弹窗取消动作，并应用取消侧的状态变化。
     pub(super) fn handle_dialog_secondary(&mut self) {
-        if matches!(self.pending_dialog_action, PendingDialogAction::SwitchInstallPayload { .. }) {
-            self.ui.set_status_text(self.localize_action_status("已取消").into());
-        }
         if let PendingDialogAction::LaunchWithConflicts { mode, .. } = &self.pending_dialog_action {
             self.ui.set_status_text(
                 format!(
@@ -259,7 +232,7 @@ impl AppController {
     /// 使用资源管理器打开日志目录。
     pub(super) fn open_logs_dir(&self) {
         let _ = std::process::Command::new("explorer")
-            .arg(&self.core.installer_home)
+            .arg(self.core.installer_home.join("logs"))
             .spawn();
     }
 }

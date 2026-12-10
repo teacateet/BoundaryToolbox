@@ -37,7 +37,7 @@ impl InstallerCore {
 
     /// 日志和设置页展示的载荷来源说明。
     pub fn payload_label(&self) -> &'static str {
-        "完整玩家包内的 ProjectRebound / Node.js 离线组件"
+        "内嵌载荷 + ProjectRebound/Node.js 在线依赖"
     }
 
     /// 更新 GitHub 下载代理前缀；传空字符串代表直连 GitHub。

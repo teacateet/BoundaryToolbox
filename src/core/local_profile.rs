@@ -19,8 +19,12 @@ pub(in crate::core) mod room_attestation;
 pub(crate) mod legacy_client;
 
 const KIT: &[(&str, &[u8])] = &[
-    ("party-lobby.cjs", include_bytes!("../../integrations/party-match/party-lobby.cjs")),
-    ("bot-mode-catalog.json", include_bytes!("../../integrations/native-menu/bot-mode-catalog.json")),
+    ("party.cjs", include_bytes!("../../integrations/profile-runtime/party.cjs")),
+    ("party.proto", include_bytes!("../../integrations/profile-runtime/party.proto")),
+    ("party-runtime.cjs", include_bytes!("../../integrations/profile-runtime/party-runtime.cjs")),
+    ("party-link.cjs", include_bytes!("../../integrations/profile-runtime/party-link.cjs")),
+    ("career.cjs", include_bytes!("../../integrations/profile-runtime/career.cjs")),
+    ("career.patch", include_bytes!("../../integrations/profile-runtime/career.patch")),
     ("legacy-client.cjs", include_bytes!("../../integrations/loadout/legacy-client.cjs")),
     ("legacy-client.patch", include_bytes!("../../integrations/loadout/legacy-client.patch")),
     (
@@ -141,7 +145,6 @@ const KIT: &[(&str, &[u8])] = &[
     ),
 ];
 const NODE_FLAG: &str = "--no-global-search-paths";
-const PROFILE_ENTRY: &str = "./index.js";
 const REPARSE_POINT: u32 = 0x400;
 static KIT_ID: LazyLock<String> = LazyLock::new(|| {
     let mut digest = Sha256::new();
@@ -170,10 +173,22 @@ pub(crate) struct ManagedProfile {
 impl ManagedProfile {
     pub(crate) fn command(&self, host_dir: &Path) -> Result<Command> {
         let mut cmd = local_node(&self.node_exe);
-        profile_entry(&mut cmd, &self.app_dir)?;
+        cmd.current_dir(&self.app_dir)
+            .arg(self.app_dir.join("index.js"));
         cmd.env("BRT_ARCHIVE_OWNER_HELPER", std::env::current_exe()?)
             .env("BRT_ARCHIVE_OWNER_GAME", &self.game_exe);
         configure_private_rooms(&mut cmd, host_dir)?;
+        let party = host_dir.join("party.local.json");
+        match fs::symlink_metadata(&party) {
+            Ok(m) => {
+                ordinary_dir(host_dir)?;
+                ensure!(m.is_file() && m.file_attributes() & REPARSE_POINT == 0 && m.len() <= 8192,
+                    "Party 配置必须为小于 8 KiB 的普通文件");
+                cmd.env("BRT_PARTY_CONFIG", fs::read_to_string(party)?);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
         if let Some(app) = self.app_dir.file_name().and_then(|v| v.to_str()).filter(|id| valid_id(id)) {
             let lease = host_dir.join("profile-runtime").join(format!("pve-ready-{app}.json"));
             if let Ok(key) = room_attestation::session_key(&lease) {
@@ -219,12 +234,6 @@ fn local_node(exe: &Path) -> Command {
     }
     cmd.env("NO_PROXY", "*").arg(NODE_FLAG);
     cmd
-}
-
-pub(super) fn profile_entry(cmd: &mut Command, dir: &Path) -> Result<()> {
-    // Node 从指定工作目录解析固定入口，避免把 Windows 盘符和带空格的完整路径交给入口解析器。
-    cmd.current_dir(node_path(dir)?).arg(PROFILE_ENTRY);
-    Ok(())
 }
 
 fn ordinary_dir(path: &Path) -> Result<()> {
@@ -284,6 +293,8 @@ enum Prepared {
         app_dir: PathBuf,
         #[serde(rename = "loadoutDir")]
         loadout_dir: PathBuf,
+        #[serde(rename = "careerDir")]
+        career_dir: PathBuf,
         #[serde(rename = "sourceEntrySha256")]
         source_entry_sha256: String,
         #[serde(rename = "sourceStoreSha256")]
@@ -354,12 +365,17 @@ fn menu_sha(app: &Path) -> Result<String> {
     }
     let mut hash = Sha256::new();
     for name in [
+        "party.cjs",
+        "party.proto",
+        "party-runtime.cjs",
+        "party-link.cjs",
+        "career.cjs",
+        "game/proto/Response/eventtracking.proto",
+        "game/proto/Response/GetDataStatisticsInfoResponse.proto",
         "native-menu.cjs",
-        "bot-mode-catalog.json",
         "legacy-client.cjs",
         "session-progress.cjs",
         "ready-room.cjs",
-        "party-lobby.cjs",
         "room-spawn.cjs",
         "spawn-parts.cjs",
         "receiver-main.json",
@@ -476,6 +492,8 @@ pub(crate) fn prepare(installer_home: &Path, files: &LaunchFiles) -> Result<Prof
         .context("工具箱运行目录不存在")?;
     let root = home.join("profile-runtime");
     let storage = resolved_dir(&source.join("data/loadouts")).context("档案目录不可解析")?;
+    let career = source.join("data/career");
+    ensure!(resolved_dir(&career).is_some_and(|p| same_path(&p, &career)) && local_volume(&career) && !career.starts_with(&storage) && !storage.starts_with(&career), "生涯目录与原服务不符或与配装目录重叠");
     ensure!(
         local_volume(&storage) && local_volume(&home),
         "本机档案模式需要本地卷，不使用网络共享或映射网络盘"
@@ -508,11 +526,12 @@ pub(crate) fn prepare(installer_home: &Path, files: &LaunchFiles) -> Result<Prof
             Prepared::Managed {
                 app_dir,
                 loadout_dir,
+                career_dir,
                 source_entry_sha256,
                 source_store_sha256,
             } => {
                 ensure!(
-                    app_dir.is_absolute() && loadout_dir.is_absolute(),
+                    app_dir.is_absolute() && loadout_dir.is_absolute() && career_dir.is_absolute() && resolved_dir(&career_dir).is_some_and(|p| same_path(&p, &career)),
                     "档案服务需返回绝对路径"
                 );
                 ensure!(
@@ -588,6 +607,7 @@ fn resolved_dir(dir: &Path) -> Option<PathBuf> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Location {
+    career_dir: PathBuf,
     source: PathBuf,
     loadout_dir: PathBuf,
 }
@@ -609,7 +629,8 @@ fn owned_app(
     let [_, option, script] = process.cmd() else {
         return None;
     };
-    if option != NODE_FLAG {
+    let script = Path::new(script);
+    if option != NODE_FLAG || !script.is_absolute() {
         return None;
     }
     let source = source.canonicalize().ok()?;
@@ -628,8 +649,9 @@ fn owned_app(
     ordinary_dir(&apps).ok()?;
     ordinary_dir(&app).ok()?;
     let entry = app.join("index.js");
-    let cwd = process.cwd()?.canonicalize().ok()?;
-    if !profile_entry_matches(script, &cwd, &app) {
+    if !same_path(&script.canonicalize().ok()?, &entry)
+        || !same_path(&process.cwd()?.canonicalize().ok()?, &app)
+    {
         return None;
     }
     if file_sha(&entry).ok()? != proof.entry_sha256
@@ -646,7 +668,9 @@ fn owned_app(
     }
     let location: Location = serde_json::from_slice(&bytes).ok()?;
     let storage = resolved_dir(&source.join("data/loadouts"))?;
-    if !location.source.is_absolute()
+    let career = source.join("data/career");
+    if !location.career_dir.is_absolute() || !local_volume(&career) || !same_path(&resolved_dir(&location.career_dir)?, &career) || career.starts_with(&storage) || storage.starts_with(&career)
+        || !location.source.is_absolute()
         || !location.loadout_dir.is_absolute()
         || !local_volume(&storage)
         || !same_path(&location.source.canonicalize().ok()?, &source)
@@ -655,23 +679,6 @@ fn owned_app(
         return None;
     }
     Some(app)
-}
-
-fn profile_entry_matches(script: &std::ffi::OsStr, cwd: &Path, app: &Path) -> bool {
-    if !same_path(cwd, app) {
-        return false;
-    }
-    let entry = app.join("index.js");
-    let script = Path::new(script);
-    // 保留对仍在运行的旧版档案进程的识别；其他相对入口一律不认。
-    let actual = if script.as_os_str() == PROFILE_ENTRY {
-        cwd.join(PROFILE_ENTRY).canonicalize().ok()
-    } else if script.is_absolute() {
-        script.canonicalize().ok()
-    } else {
-        None
-    };
-    actual.is_some_and(|p| same_path(&p, &entry))
 }
 
 fn running_app_at(
@@ -753,36 +760,6 @@ pub(crate) fn running_managed_pid(
 mod tests {
     use super::{local_volume, loopback_owner};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
-    #[test]
-    fn profile_entry_resolves_in_the_verified_directory_with_spaces() {
-        use std::ffi::OsStr;
-        use std::path::Path;
-        let dir = std::env::var_os("BRT_TEST_PROFILE_ROOT").map(std::path::PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir).join(format!("BRT 档案路径 {}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        let app = dir.canonicalize().unwrap();
-        let index = app.join("index.js");
-        std::fs::write(&index, "console.log('profile-entry-ok')").unwrap();
-        let mut command = super::local_node(Path::new("node.exe"));
-        super::profile_entry(&mut command, &app).unwrap();
-        assert_eq!(command.get_args().collect::<Vec<_>>(), [OsStr::new(super::NODE_FLAG), OsStr::new("./index.js")]);
-        assert_eq!(command.get_current_dir().unwrap().canonicalize().unwrap(), app);
-        assert!(super::profile_entry_matches(OsStr::new("./index.js"), &app, &app));
-        assert!(super::profile_entry_matches(index.as_os_str(), &app, &app));
-        assert!(!super::profile_entry_matches(OsStr::new("../index.js"), &app, &app));
-        assert!(!super::profile_entry_matches(OsStr::new("G:"), &app, &app));
-        assert!(!super::profile_entry_matches(OsStr::new("./index.js"), app.parent().unwrap(), &app));
-        if let Some(node) = std::env::var_os("BRT_TEST_NODE") {
-            let mut command = super::local_node(Path::new(&node));
-            super::profile_entry(&mut command, &app).unwrap();
-            let output = command.stdout(std::process::Stdio::piped()).output().unwrap();
-            assert!(output.status.success());
-            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "profile-entry-ok");
-        }
-        std::fs::remove_file(&index).unwrap();
-        std::fs::remove_dir(&dir).unwrap();
-    }
 
     #[test]
     fn host_room_registration_only_reaches_managed_profile() {

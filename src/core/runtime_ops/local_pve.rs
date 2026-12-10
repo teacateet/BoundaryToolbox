@@ -19,20 +19,6 @@ use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use super::{LaunchFiles, hidden_command, kill_pids, path_match_key};
 
 mod map_choice;
-#[derive(Deserialize)]
-pub(super) struct BotRule {
-    id: String, source: String, class: String, maps: Vec<String>,
-}
-pub(super) fn bot_rule(id: &str) -> Option<(usize, &'static BotRule)> {
-    static RULES: std::sync::OnceLock<Vec<BotRule>> = std::sync::OnceLock::new();
-    RULES.get_or_init(|| serde_json::from_str(include_str!("../../../integrations/native-menu/bot-mode-catalog.json"))
-        .expect("invalid embedded local bot catalog")).iter().enumerate().find(|(_,r)| r.id == id)
-}
-pub(super) fn bot_class(rule: &BotRule, map: &str) -> Result<String> {
-    ensure!(rule.maps.iter().any(|m|m==map),"该地图不在本机模式候选表");
-    let leaf=rule.class.rsplit('/').next().context("本机模式类名缺失")?;
-    Ok(format!("{}.{leaf}_C",rule.class))
-}
 pub(in crate::core) mod auto_room;
 pub(in crate::core::runtime_ops) mod spawn_room;
 pub(crate) use map_choice::{DifficultyChoice, MapChoice};
@@ -64,7 +50,6 @@ pub(super) struct Plan {
     map: String,
     mode_id: String,
     difficulty_index: usize,
-    host_rule: String,
     mode_class: String,
 }
 
@@ -90,6 +75,10 @@ impl Plan {
     }
 
     pub(in crate::core::runtime_ops) fn read_dir(dir: &Path) -> Result<Self> {
+        Self::read_mode_dir(dir, None)
+    }
+
+    pub(super) fn read_mode_dir(dir: &Path, pvp: Option<&str>) -> Result<Self> {
         let path = dir.join("serverconfig.json");
         // 启动器在文件无效时会自行创建默认配置。在它读完前禁止替换或改写本文件。
         let mut file = OpenOptions::new()
@@ -108,7 +97,7 @@ impl Plan {
                     )
                 })?;
         ensure!(
-            config.mode == "pve",
+            config.mode == if pvp.is_some() { "pvp" } else { "pve" },
             "所选配置 mode 不是小写 pve，原房间配置未更改：{}",
             path.display()
         );
@@ -122,15 +111,14 @@ impl Plan {
             !map.is_empty() && !map.chars().any(char::is_whitespace),
             "PvE 地图配置无效"
         );
-        let difficulty = config.difficulty.as_deref().unwrap_or("normal");
-        let (difficulty_index,mode_id,mode_class) = if let Some((_,rule))=bot_rule(difficulty) {
-            ensure!(dir.file_name().and_then(|v|v.to_str())==Some(&format!("BRT-Auto-{difficulty}-{map}-{}",config.port)), "实验模式只用于本机手选自动房");
-            (1,rule.id.clone(),bot_class(rule,&map)?)
-        } else {
-            let i=DIFFICULTIES.iter().position(|(key,_)| *key==difficulty).with_context(||format!("无法核对 PvE 难度：{difficulty}"))?;
-            let id=DIFFICULTIES[i].1.to_owned();
-            let cls=format!("BP_PBGameMode_{id}");
-            (i,id,format!("/Game/Online/GameMode/{cls}.{cls}_C"))
+        let difficulty = if pvp.is_some() {"normal"} else {config.difficulty.as_deref().unwrap_or("normal")};
+        let difficulty_index = DIFFICULTIES.iter().position(|(key, _)| *key == difficulty)
+            .with_context(|| format!("无法核对 PvE 难度：{difficulty}"))?;
+        let mode_id = pvp.unwrap_or(DIFFICULTIES[difficulty_index].1).to_owned();
+        let class = match pvp {
+            Some("Purge" | "Rush" | "CapFlag" | "Conquest") => format!("PBGameMode_{mode_id}_BP"),
+            Some(_) => bail!("未核实的 PvP 模式"),
+            None => format!("BP_PBGameMode_{mode_id}"),
         };
         Ok(Self {
             dir: dir.to_owned(),
@@ -139,18 +127,21 @@ impl Plan {
             map,
             mode_id,
             difficulty_index,
-            host_rule:difficulty.to_owned(),
             endpoint: SocketAddrV4::new(Ipv4Addr::LOCALHOST, config.port),
-            mode_class,
+            mode_class: format!("/Game/Online/GameMode/{class}.{class}_C"),
         })
     }
 
     // 文件句柄的独占共享模式覆盖准备和整场存续期，同一房间不能被两个工具箱同时启动。
+    fn launch_key(&self) -> &str {
+        if self.mode_id.starts_with("Rush_PVE_") { DIFFICULTIES[self.difficulty_index].0 } else { &self.mode_id }
+    }
+
     pub(super) fn use_local_archive_host(&mut self, files: &LaunchFiles) -> Result<()> {
         use std::os::windows::fs::MetadataExt;
         use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
         let target = files.game_exe.parent().context("缺少游戏目录")?.canonicalize()?;
-        let expected = target.join(format!("BRT-Auto-{}-{}-{}", self.host_rule, self.map, self.port()));
+        let expected = target.join(format!("BRT-Auto-{}-{}-{}", self.launch_key(), self.map, self.port()));
         ensure!(self.dir.canonicalize()? == expected, "只允许在本次自动 PvE 房间使用本地档案");
         let lock = OpenOptions::new().read(true).write(true).share_mode(0)
             .create(true).truncate(false).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
@@ -225,14 +216,12 @@ impl Plan {
         check()?;
         let logs = StartupLogs::baseline(&self.dir)?;
         let mut command = hidden_command(self.launcher(files));
-        ensure!(self.managed_host.is_some() || bot_rule(&self.host_rule).is_none(), "实验模式只用于本机托管自动房");
-        command.env_remove("BRT_PVE_EXPERIMENTAL_MODE");
         spawn_room::clear(&mut command);
         configure(&mut command);
         if self.managed_host.is_some() {
             command.env_remove("NODE_PATH").env_remove("NODE_OPTIONS")
-                .args(["--no-global-search-paths", "-e", concat!("'use strict';const BRT_PVE_CATALOG=",include_str!("../../../integrations/native-menu/bot-mode-catalog.json"),";\n",include_str!("../../../integrations/fixed-server/local-pve-host.cjs")), "--"])
-                .arg(&self.map).arg(&self.host_rule)
+                .args(["--no-global-search-paths", "-e", include_str!("../../../integrations/fixed-server/local-pve-host.cjs"), "--"])
+                .arg(&self.map).arg(self.launch_key())
                 .arg(self.port().to_string()).arg(crate::core::LOCAL_LOGIC_SERVER_URL)
                 .stdin(Stdio::piped());
         } else {
@@ -254,7 +243,7 @@ impl Plan {
             &logs,
             Duration::from_secs(90),
             || { check()?; Ok(child.try_wait()?.is_none()) },
-            |pid| owns_room(&files.game_exe, wrapper, pid, self.endpoint.port(), self.managed_host.is_some()),
+            |pid| owns_room(&files.game_exe, wrapper, pid, self.endpoint.port()),
             lobby,
         ));
         let (pid, round) = match result {
@@ -326,10 +315,6 @@ enum Binding {
 }
 
 fn udp_binding(port: u16, expected: Option<u32>) -> Result<Binding> {
-    check_udp_binding(port, expected, false)
-}
-
-fn check_udp_binding(port: u16, expected: Option<u32>, local_only: bool) -> Result<Binding> {
     let mut any = false;
     let mut loopback = false;
     for row in get_sockets_info(
@@ -343,7 +328,6 @@ fn check_udp_binding(port: u16, expected: Option<u32>, local_only: bool) -> Resu
             continue;
         }
         any = true;
-        if local_only && !udp.local_addr.is_loopback() { return Ok(Binding::Other); }
         if row.associated_pids.is_empty()
             || !row.associated_pids.iter().all(|pid| Some(*pid) == expected)
         {
@@ -360,7 +344,7 @@ fn check_udp_binding(port: u16, expected: Option<u32>, local_only: bool) -> Resu
     })
 }
 
-fn owns_room(game: &Path, wrapper: u32, child: u32, port: u16, local_only: bool) -> Result<bool> {
+fn owns_room(game: &Path, wrapper: u32, child: u32, port: u16) -> Result<bool> {
     let pid = Pid::from_u32(child);
     let mut system = System::new();
     system.refresh_processes_specifics(
@@ -373,7 +357,7 @@ fn owns_room(game: &Path, wrapper: u32, child: u32, port: u16, local_only: bool)
             && p.exe()
                 .is_some_and(|exe| path_match_key(exe) == path_match_key(game))
     });
-    Ok(owned && check_udp_binding(port, Some(child), local_only)? == Binding::Ours)
+    Ok(owned && udp_binding(port, Some(child))? == Binding::Ours)
 }
 
 // CLI 会将 stdout 重定向到 CONOUT$。只认本次启动后原生日志中新写入的完整行。
@@ -478,6 +462,8 @@ impl RoundLog {
         line == "[SERVER_LIFECYCLE] match_end_detected"
             || line.starts_with("[SERVER_LIFECYCLE] match_end_detected reason=")
     }
+
+    pub(in crate::core::runtime_ops) fn ended(&mut self) -> bool { self.started(); self.closed }
 
     pub(super) fn started(&mut self) -> bool {
         if self.closed {

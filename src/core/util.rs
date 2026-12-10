@@ -50,7 +50,6 @@ pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
 pub(crate) fn hidden_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command
-        .env_remove("BRT_PVE_EXPERIMENTAL_MODE")
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

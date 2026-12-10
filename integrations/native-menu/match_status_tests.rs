@@ -2,26 +2,6 @@ use super::*;
 use MatchStep::*;
 
 #[test]
-fn login_progress_skips_the_previous_launch_and_ignores_raw_fields() -> Result<()> {
-    let path = std::env::temp_dir().join(format!("brt-login-{}.log", uuid::Uuid::new_v4()));
-    fs::write(&path, "[PARTY] Presence InMatching => InHall\n")?;
-    let mut tail = MatchTail::skip_existing(&path);
-    let mut stages = Vec::new();
-    tail.poll(&path, |line| stages.extend(login_stage(line)));
-    assert!(stages.is_empty(), "old lobby event must not count for this launch");
-    let mut file = OpenOptions::new().append(true).open(&path)?;
-    writeln!(file, "Connection Request: {{")?;
-    writeln!(file, "  playerId: 'sentinel',\n  loginToken: 'sentinel'\n}}")?;
-    writeln!(file, "[SESSION] Bound protobuf socket to player sentinel")?;
-    writeln!(file, "[PARTY] Presence InMatching => InHall")?;
-    drop(file);
-    tail.poll(&path, |line| stages.extend(login_stage(line)));
-    fs::remove_file(path)?;
-    assert_eq!(stages, [0, 1, 2]);
-    Ok(())
-}
-
-#[test]
 fn match_steps_repaint_launch_page_but_not_lan() -> Result<()> {
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::platform::{Platform, WindowAdapter};

@@ -134,7 +134,6 @@ async function fixture(source, run, { roleSuccess = 0, scratch = __dirname } = {
                 return output.decode(bytes);
             }
             return {
-                exchange,
                 close() { socket.destroy(); sockets.delete(socket); },
                 async roleStatus(roleId, op, change) {
                     const input = typeof change === 'string' ? { ItemId: change } : { SkinData: suit.encode(change).finish() };

@@ -11,7 +11,7 @@ async function replay(source, installedApp, roleSuccess) {
     return fixture(source, async f => {
         const copy = path.join(f.root, 'player-app'), save = path.join(f.root, 'fixture-loadouts');
         fs.mkdirSync(copy);
-        for (const name of ['index.js', 'game', 'node_modules', 'native-menu.cjs', 'bot-mode-catalog.json', 'ready-room.cjs', 'session-progress.cjs', 'package.json']) {
+        for (const name of ['index.js', 'game', 'node_modules', 'native-menu.cjs', 'ready-room.cjs', 'session-progress.cjs', 'package.json']) {
             fs.cpSync(path.join(app, name), path.join(copy, name), { recursive: true, dereference: true });
         }
         fs.writeFileSync(path.join(copy, 'profile-location.json'), JSON.stringify({ loadoutDir: save }), { flag: 'wx' });

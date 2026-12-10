@@ -16,20 +16,6 @@ const member = s => execFileSync('tar', ['-xOf', zip, s], { encoding: 'utf8', wi
 const table = JSON.parse(member('BoundaryMetaServer-main/game/definitions/DT_GameModeDefinition.json'));
 const defaults = JSON.parse(member('ServerLauncher/serverconfig.json'));
 const base = 1000000, owner = 'fixture', ticket = 't-1';
-test('off-table difficulty requires the matching explicit single-player card at handoff', () => {
-  const {inspectRoom} = require('./native-menu.cjs');
-  const r={...receipt(), autoPool:true, difficulty:'normal',map:'DataCenter'};
-  const chosen={runId:r.runId,mode:'Rush_PVE_Normal',input:'BRT_NEXT_Normal_DataCenter'};
-  assert.equal(inspectRoom(r,()=>table,base,chosen).plan.map,'DataCenter');
-  assert.equal(inspectRoom(r,()=>table,base,{...chosen,input:'BRT_NEXT_Any'}).reason,'mode-map');
-  assert.equal(inspectRoom({...r,autoPool:false},()=>table,base,chosen).reason,'mode-map');
-  const name='BRT_NEXT_Lab_GoldenGun_MiniFarm';
-  const lab={...r,difficulty:'GoldenGun',map:'MiniFarm',gameClass:'/Game/Online/GameMode/BP_PBGameMode_GoldenGunRush.BP_PBGameMode_GoldenGunRush_C'};
-  const pick={...chosen,mode:'GoldenGun',input:name};
-  assert.equal(inspectRoom(lab,()=>table,base,pick).plan.mode,'GoldenGun');
-  assert.equal(inspectRoom({...lab,gameClass:r.gameClass},()=>table,base,pick).reason,'mode-class');
-  assert.equal(inspectRoom({...lab,autoPool:false},()=>table,base,pick).reason,'mode-map');
-});
 function receipt(extra = {}) {
   return { v: 1, runId: 'server-1', expiresAt: base + 10000, mode: 'pve', offline: true, difficulty: 'normal',
     map: 'CircularX', port: 31777, gameClass: pvePlan(table, 'NORMAL BOT', 'CircularX').gameClass, ...extra };
@@ -221,13 +207,13 @@ test('a lost first local offer recovers once without another native Query', { ti
 
 test('retail match-finished callback has no endpoint parameter; published SetPresence is an incoming string', () => {
   const ui = process.env.BOUNDARY_MATCH_FINISHED_UI ||
-    'C:/BrtWork/Assets/ui_export_2026-10-19/raw/ProjectBoundary/Content/UI/MainMenu/Message/UMG_Message_MatchmakingFinished.json';
+    'fixtures/external/MainMenu/Message/UMG_Message_MatchmakingFinished.json';
   const rows = JSON.parse(fs.readFileSync(ui, 'utf8').replace(/^\uFEFF/, ''));
   const join = rows.find(entry => entry.Type === 'Function' && entry.Name === 'On Player Join Game');
   assert.ok(join);
   assert.deepEqual(join.ChildProperties || [], []);
   assert.ok(rows.some(entry => entry.ChildProperties?.some(p => p.Name === 'CallFunc_HasLobbyStarted_ReturnValue')));
-  const snapshot = process.env.BOUNDARY_META_SNAPSHOT || 'C:/BrtWork/SDK/sdk-fixture/validation-server';
+  const snapshot = process.env.BOUNDARY_META_SNAPSHOT || 'fixtures/external/bianjingyouxiqidong/.codex-repair-20261114-loadout/validation-server';
   const proto = require(path.join(snapshot, 'node_modules/protobufjs'));
   const type = proto.parse(member('BoundaryMetaServer-main/game/proto/Request/SetPartyPresenceRequest.proto'))
     .root.lookupType('ProjectBoundary.SetPartyPresenceRequest');

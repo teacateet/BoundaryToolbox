@@ -9,17 +9,6 @@ using Clock = std::chrono::steady_clock;
 using Time = Clock::time_point;
 using Id = const void*;
 
-// 一个原生按钮回调会嵌套触发选角确认、关闭和 CommonUI 更新。最外层返回前不采样半成品菜单栈。
-struct NativeRoleAction
-{
-    static inline thread_local unsigned depth{};
-    bool held{};
-    explicit NativeRoleAction(bool enter) : held(enter) { if (held) ++depth; }
-    NativeRoleAction(const NativeRoleAction&) = delete;
-    void Finish() { if (held) { held = false; --depth; } }
-    ~NativeRoleAction() { Finish(); }
-};
-
 inline bool IsLocalTarget(std::string_view target)
 {
     constexpr std::string_view prefix = "127.0.0.1:";
@@ -43,27 +32,6 @@ inline bool IsPveClass(std::string_view path)
     return path == "/Game/Online/GameMode/BP_PBGameMode_Rush_PVE_Easy.BP_PBGameMode_Rush_PVE_Easy_C"
         || path == "/Game/Online/GameMode/BP_PBGameMode_Rush_PVE_Normal.BP_PBGameMode_Rush_PVE_Normal_C"
         || path == "/Game/Online/GameMode/BP_PBGameMode_Rush_PVE_Hard.BP_PBGameMode_Rush_PVE_Hard_C";
-}
-
-inline constexpr bool IsExperimentalBotMode(std::string_view name)
-{
-    for (auto mode : {"PBGameMode_Capture_PVE_BP_C", "PBGameMode_Capture_BP_C", "PBGameMode_Rush_BP_C",
-                      "PBGameMode_Purge_BP_C", "PBGameMode_CapFlag_BP_C", "PBGameMode_Conquest_BP_C",
-                      "PBGameMode_NavalBoardingRush_BP_C", "BP_PBGameMode_GoldenGunRush_C", "BP_PBGameMode_Hardcore_C"})
-        if (name == mode) return true;
-    return false;
-}
-
-inline bool IsLocalBotClass(std::string_view path)
-{
-    if (IsPveClass(path)) return true;
-    constexpr std::string_view prefix = "/Game/Online/GameMode/";
-    if (!path.starts_with(prefix)) return false;
-    path.remove_prefix(prefix.size());
-    const auto dot = path.find('.');
-    if (dot == path.npos) return false;
-    const auto name = path.substr(dot + 1);
-    return IsExperimentalBotMode(name) && path.substr(0, dot) == name.substr(0, name.size() - 2);
 }
 
 // 只在本次本机切图后绑定新的玩法世界。旧世界、断线和后续切图均不能继承资格。
@@ -113,8 +81,6 @@ struct Frame
     Id controller{}, state{}, layout{}, prompt{};
     Prompt kind{Prompt::None};
     bool menuInFront{}, regularMenuOpen{}, pressed{}, down{}, canSelect{};
-    bool aliveSnapshot{}, cancelledResidue{}, keySampled{};
-    int deaths{};
 };
 
 struct Gesture
@@ -126,52 +92,29 @@ struct Gesture
     Time previousTime{}, until{};
     bool previousClean{}, edgeConsumed{};
 
-    void RememberAlive(const Frame& f, Time now)
-    {
-        *this = {};
-        previous = f;
-        previousTime = now;
-        previousClean = !f.menuInFront && !f.regularMenuOpen && (!f.prompt || f.cancelledResidue) && !f.down && !f.pressed;
-        edgeConsumed = f.down || f.pressed;
-    }
-
     Action Observe(const Frame& f, Time now)
     {
         using namespace std::chrono;
         const bool same = f.controller && f.controller == previous.controller &&
             f.state == previous.state && f.layout == previous.layout;
+        const bool recentlyClean = same && previousClean && now - previousTime <= milliseconds(250);
         const bool clean = !f.menuInFront && !f.regularMenuOpen && !f.prompt;
-        // 存活快照只用来证明界面此前干净。必须收到真正的新按下，不能把战斗中一直按着的键带到死亡。
-        const bool deathEdge = f.pressed && f.deaths > 0 && f.deaths >= previous.deaths &&
-            f.deaths - previous.deaths <= 1 && !edgeConsumed;
-        const bool firstCleanEdge = !previous.controller && clean && f.pressed && f.deaths > 0 && !edgeConsumed;
-        const bool freshPress = (f.pressed || (!previous.aliveSnapshot && f.down && !previous.down)) && !edgeConsumed;
-        const bool sameDeath = f.deaths == previous.deaths;
-        const bool retryPress = freshPress && f.keySampled && previous.keySampled &&
-            !previous.pressed && !previous.down;
-        // 旧 Cancel 弹窗只在新死亡的真实按下把原生普通菜单从关变开、且文本仍是 Leave 时可相关。
-        // 原生可能先消费 JustPressed。只有上一帧已经死于同一条命、确实读过菜单键且是松开的，才认按下边沿。
-        const bool sampledDeadRise = !previous.aliveSnapshot && previous.keySampled && f.keySampled &&
-            previous.deaths > 0 && f.deaths == previous.deaths && !previous.pressed && !previous.down && f.down;
-        const bool reopenedCancelled = previous.cancelledResidue && (f.pressed || sampledDeadRise) && freshPress &&
-            !previous.regularMenuOpen && f.regularMenuOpen && previous.prompt && previous.prompt == f.prompt && f.kind == Prompt::Leave;
-        const bool recentlyClean = same && previousClean && now - previousTime <= milliseconds(250) &&
-            (!previous.aliveSnapshot || deathEdge) && (!previous.cancelledResidue || reopenedCancelled);
-        const bool nativeOpen = recentlyClean && !previous.aliveSnapshot && f.regularMenuOpen && !previous.regularMenuOpen;
+        const bool freshPress = (f.pressed || (f.down && !previous.down)) && !edgeConsumed;
+        const bool nativeOpen = recentlyClean && f.regularMenuOpen && !previous.regularMenuOpen;
         if (f.pressed || f.down)
             edgeConsumed = true;
         else
             edgeConsumed = false;
         previous = f;
-        previousClean = clean || f.cancelledResidue;
+        previousClean = clean;
         previousTime = now;
-        if ((!same && !firstCleanEdge) || f.menuInFront)
+        if (!same || f.menuInFront)
         {
             phase = Phase::Idle;
             firstPrompt = closing = nullptr;
             return Action::None;
         }
-        if (phase != Phase::WaitingPermission && now > until)
+        if (phase != Phase::Idle && now > until)
             phase = Phase::Idle;
         if (phase == Phase::WaitingOnEmptyStack)
         {
@@ -197,11 +140,9 @@ struct Gesture
         }
         if (phase == Phase::WaitingPermission)
         {
-            // 冷却超过自动等待时间后，允许玩家重新按键。只在当次阵亡、同一个离场提示持续在前时生效。
-            const bool expired = now > until;
-            if (!sameDeath || f.prompt != firstPrompt || f.kind != Prompt::Leave || (!expired && freshPress))
+            if (freshPress || f.prompt != firstPrompt || f.kind != Prompt::Leave)
                 phase = Phase::Idle;
-            else if (f.canSelect && (!expired || retryPress))
+            else if (f.canSelect)
             {
                 closing = f.prompt;
                 phase = Phase::WaitingClose;
@@ -210,7 +151,7 @@ struct Gesture
             }
             return Action::None;
         }
-        if (phase == Phase::Idle && ((freshPress || nativeOpen) && recentlyClean || firstCleanEdge))
+        if (phase == Phase::Idle && (freshPress || nativeOpen) && recentlyClean)
         {
             phase = Phase::WaitingPrompt;
             firstPrompt = nullptr;

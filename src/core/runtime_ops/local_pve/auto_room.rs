@@ -41,37 +41,6 @@ pub(in crate::core) fn coop_choice(
     Ok((difficulty, map))
 }
 
-// 实验组合只能被明确选择；给它们保留每个难度端口段的后半段。普通轮换不受影响。
-fn explicit_room(data: &[u8], mode: &str, selected: &str) -> Result<(&'static str, String, usize)> {
-    if let Some((i,rule))=super::bot_rule(mode) {
-        let j=rule.maps.iter().position(|m|m==selected).context("实验模式没有这张地图")?;
-        ensure!(menu_maps(data,&rule.source)?.iter().any(|m|m==selected), "实验组合与本机零售表不符");
-        return Ok((rule.id.as_str(),selected.to_owned(),640+i*8+j));
-    }
-    let maps = menu_maps(data, mode)?;
-    if let Some(i) = maps.iter().position(|m| m == selected) { return rotation(data, mode, i as u64); }
-    let (difficulty, _, base) = rotation(data, mode, 0)?;
-    let additional: &[&str] = match difficulty {
-        "easy" => &["CircularX", "MiniFarm", "OSS"],
-        "normal" => &["Warehouse", "DataCenter"],
-        "hard" => &["Warehouse", "MiniFarm"],
-        _ => &[],
-    };
-    let slot = additional.iter().position(|&m| m == selected).context("下一局的地图与模式不兼容")?;
-    Ok((difficulty, selected.to_owned(), base + 8 + slot))
-}
-
-pub(in crate::core::runtime_ops) fn check_selected(files: &LaunchFiles, mode: &str, selected: &str) -> Result<()> {
-    explicit_room(&read_map_table(files)?, mode, selected).map(|_| ())
-}
-
-pub(in crate::core) fn party_difficulty(files: &LaunchFiles, mode: &str, selected: &str) -> Result<&'static str> {
-    let data = read_map_table(files)?;
-    let index = menu_maps(&data, mode)?.iter().position(|m| m == selected)
-        .context("组队选择的地图与模式不兼容")?;
-    Ok(rotation(&data, mode, index as u64)?.0)
-}
-
 pub(in crate::core) fn config(difficulty: &str, map: &str, port: u16) -> serde_json::Value {
     serde_json::json!({"mode":"pve", "difficulty":difficulty, "map":map, "offline":true,
         "port":port, "externalPort":port, "serverName":"BRT", "serverRegion":"LOCAL"})
@@ -95,23 +64,36 @@ pub(in crate::core::runtime_ops) fn stage(
     files: &LaunchFiles,
     mode: &str,
     turn: u64,
-    selected: Option<&str>,
 ) -> Result<(LaunchFiles, Plan)> {
-    let data = read_map_table(files)?;
-    let (difficulty, map, slot) = match selected {
-        Some(map) => explicit_room(&data, mode, map)?,
-        None => rotation(&data, mode, turn)?,
-    };
+    stage_options(files, mode, turn, None, None, false)
+}
+
+pub(in crate::core::runtime_ops) fn stage_options(
+    files: &LaunchFiles, mode: &str, turn: u64, game_port: Option<u16>, requested_map: Option<&str>, shared: bool
+) -> Result<(LaunchFiles, Plan)> {
+    let table = read_map_table(files)?;
+    let pvp = shared && matches!(mode, "Purge" | "Rush" | "CapFlag" | "Conquest");
+    let (difficulty, mut map, slot) = if pvp {
+        let maps = menu_maps(&table, mode)?;
+        (mode, maps[(turn % maps.len() as u64) as usize].clone(), 50)
+    } else { rotation(&table, mode, turn)? };
+    if let Some(selected) = requested_map {
+        ensure!(menu_maps(&table, mode)?.iter().any(|m| m == selected), "所选模式不支持指定地图");
+        map = selected.to_owned();
+    }
+    ensure!(matches!(map.as_str(), "Warehouse"|"OSS"|"MiniFarm"|"CircularX"|"DataCenter"|"RelayStation"|"Oriolus"|"GangesRiver"), "未知地图");
+    ensure!(game_port.is_none_or(|p| p >= 1024 && ![6969,8000,9000,9001].contains(&p)), "不可用的游戏端口");
     let target = files.game_exe.parent().context("缺少游戏目录")?;
-    for offset in 0..8 {
-        let port = 19770 + slot as u16 + offset * 64;
+    for offset in 0..if game_port.is_some() {1} else {8} {
+        let port = game_port.unwrap_or(19770 + slot as u16 + offset * 64);
         if udp_binding(port, None)? != Binding::Free {
             continue;
         }
         let dir = target.join(format!("BRT-Auto-{difficulty}-{map}-{port}"));
         room_dir(&dir)?;
         let path = dir.join("serverconfig.json");
-        let expected = config(difficulty, &map, port);
+        let mut expected = config(difficulty, &map, port);
+        if pvp { expected["mode"]="pvp".into(); expected["playlist"]=mode.into(); }
         match File::create_new(&path) {
             Ok(mut f) => f.write_all(&serde_json::to_vec_pretty(&expected)?)?,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -130,14 +112,15 @@ pub(in crate::core::runtime_ops) fn stage(
             }
             Err(e) => return Err(e.into()),
         }
-        let plan = Plan::read_dir(&dir)?;
+        let mut plan = Plan::read_mode_dir(&dir, pvp.then_some(mode))?;
+        if shared { plan.use_local_archive_host(files)?; }
         return Ok((files.clone(), plan));
     }
     anyhow::bail!("本机自动人机的游戏端口均被占用")
 }
 
-pub(in crate::core::runtime_ops) fn stage_managed(files: &LaunchFiles, mode: &str, turn: u64, selected: Option<&str>) -> Result<(LaunchFiles, Plan)> {
-    let (files, mut plan) = stage(files, mode, turn, selected)?;
+pub(in crate::core::runtime_ops) fn stage_managed(files: &LaunchFiles, mode: &str, turn: u64) -> Result<(LaunchFiles, Plan)> {
+    let (files, mut plan) = stage(files, mode, turn)?;
     plan.use_local_archive_host(&files)?;
     Ok((files, plan))
 }
@@ -146,29 +129,6 @@ pub(in crate::core::runtime_ops) fn stage_managed(files: &LaunchFiles, mode: &st
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn named_room_binds_exact_original_rule_and_strict_map() -> Result<()> {
-        let rows=json!([{"Name":"DT_GameModeDefinition","Rows":{
-            "DMTN":{"MapsForMatch":[{"RowName":"CircularX"},{"RowName":"Oriolus"}]},
-            "WarehouseRush":{"MapsForMatch":[{"RowName":"warehouse"}]},
-            "GoldenGun":{"MapsForMatch":[{"RowName":"MiniFarm"}]}
-        }}]);
-        let data=serde_json::to_vec(&rows)?;
-        for (mode,map,expected) in [("CapturePvE","CircularX","PBGameMode_Capture_PVE_BP_C"),
-            ("DMTN","Oriolus","PBGameMode_Capture_BP_C"),("WarehouseRush","Warehouse","PBGameMode_Rush_BP_C"),
-            ("GoldenGun","MiniFarm","BP_PBGameMode_GoldenGunRush_C")] {
-            let (key,chosen,slot)=explicit_room(&data,mode,map)?;
-            assert_eq!((key,chosen.as_str()),(mode,map));
-            assert!(slot>=640);
-            assert!(super::super::bot_class(super::super::bot_rule(mode).unwrap().1,map)?.ends_with(&format!(".{expected}")));
-            assert!(rotation(&data,mode,0).is_err());
-        }
-        assert!(explicit_room(&data,"DMTN","GangesRiver").is_err());
-        assert!(explicit_room(&data,"GoldenGun","OSS").is_err());
-        assert!(explicit_room(&data,"QuickPlay","CircularX").is_err());
-        Ok(())
-    }
 
     #[test]
     fn all_native_rows_rotate_in_order_for_each_difficulty() -> Result<()> {
@@ -197,14 +157,6 @@ mod tests {
             }
         }
         assert!(rotation(&data, "Rush_PVP", 0).is_err());
-        for (mode, map) in [("Rush_PVE_Easy","CircularX"), ("Rush_PVE_Easy","MiniFarm"), ("Rush_PVE_Easy","OSS"),
-            ("Rush_PVE_Normal","Warehouse"), ("Rush_PVE_Normal","DataCenter"), ("Rush_PVE_Hard","Warehouse"), ("Rush_PVE_Hard","MiniFarm")] {
-            let (_, selected, slot) = explicit_room(&data, mode, map)?;
-            assert_eq!(selected, map);
-            assert!(slot % 16 >= 8);
-        }
-        assert!(explicit_room(&data,"Rush_PVE_Hard","DataCenter").is_err());
-        assert!(explicit_room(&data,"Rush_PVE_Easy","Dusty").is_err());
         Ok(())
     }
 }

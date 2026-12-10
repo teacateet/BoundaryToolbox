@@ -45,7 +45,7 @@ function save() {
     fs.writeFileSync(output,JSON.stringify(report,null,2)+'\n');
 }
 const t={same};
-const owner='76561198231063043',peer='76561197988188971';
+const owner='76561198000003971',peer='76561198000003972';
 async function exercise(f,secret) {
     fs.symlinkSync(fs.realpathSync(path.join(source,'node_modules')),path.join(f.dir,'node_modules'),
         process.platform==='win32'?'junction':'dir');
@@ -110,14 +110,12 @@ async function exercise(f,secret) {
     let neighbors=await isolated('',{}); const finalByRole={}; const finalSettings={}, finalLooks={};
     for (const role of roles) {
         const archiveRole=nativeName(role),allow=catalog.roles[role];
-        // 保持零售基准目录不变，仅对托管试用的三个武器组合调整期望；其写入和出生另有独立回归。
-        const trials = role==='PEACE' ? ['PEACE_RU-TP82'] : role==='SNIPER' ? ['SNIPER_RU-TP82','SNIPER_RU-PTRD'] : [];
         const live=(await f.http('GET','/api/definitions/roles/'+archiveRole)).body;
         for (const field of Object.keys(allow).filter(x=>x!=='suitPaints'&&x!=='unlistedIndexedPaints'))
-            same('role-live-permission',role+'/'+field,csvSort(live[field]),csvSort(field==='weaponScope' ? [...allow[field],...trials] : allow[field]));
+            same('role-live-permission',role+'/'+field,csvSort(live[field]),csvSort(allow[field]));
         // 每把六人无权使用的枪也分别经当前角色的真实写入、出生入口检查。
         for (const [base,meta] of Object.entries(catalog.weapons)) {
-            if (meta.primaryRoles.includes(role) || trials.includes(role+'_'+base)) continue;
+            if (meta.primaryRoles.includes(role)) continue;
             const name=role+'_'+base;
             for (const op of [1,2]) {
                 same('reject-forbidden-weapon-rpc',role+'/'+base+'/'+op,await account.roleStatus(archiveRole,op,name),1);
