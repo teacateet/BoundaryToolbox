@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "boundary_toolbox"
-version = "19.21.0"
+version = "19.22.0"
 dependencies = [
  "anyhow",
  "chrono",

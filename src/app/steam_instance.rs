@@ -178,11 +178,11 @@ mod tests {
     #[test]
     fn parse_launch() {
         assert_eq!(
-            uri_lobby("480/109775241012345678/42", 480).unwrap(),
+            uri_lobby("1364020/109775241012345678/42", 1364020).unwrap(),
             109775241012345678
         );
         assert!(uri_lobby("480/109775241012345678", 1364020).is_err());
-        assert!(uri_lobby("480/109775241012345678/42/shell", 480).is_err());
+        assert!(uri_lobby("1364020/109775241012345678/42/shell", 1364020).is_err());
         for (args, valid) in [
             (vec!["+connect_lobby", "109775241012345678"], true),
             (vec!["+connect_lobby", "42"], false),

@@ -47,7 +47,7 @@ void VpnMessageHandler::pollMessages() {
     return;
   }
   ISteamNetworkingMessage *incoming[64];
-  const int numMsgs = interface_->ReceiveMessagesOnChannel(VPN_CHANNEL, incoming, 64);
+  const int numMsgs = interface_->ReceiveMessagesOnChannel(SteamVpnNetworkingManager::VPN_CHANNEL, incoming, 64);
   for (int i = 0; i < numMsgs; ++i) {
     ISteamNetworkingMessage *msg = incoming[i];
     const uint8_t *data = static_cast<const uint8_t *>(msg->m_pData);

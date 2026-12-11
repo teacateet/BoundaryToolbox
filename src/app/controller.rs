@@ -185,6 +185,7 @@ impl AppController {
         ui.set_install_progress_detail("".into());
         ui.set_install_progress_detail_lines(1);
         ui.set_show_github_proxy_dialog(false);
+        ui.set_release_version(APP_VERSION.into());
         ui.set_has_target(false);
         ui.set_update_checking(false);
         ui.set_update_status_text(

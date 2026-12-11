@@ -22,7 +22,7 @@ export component SteamPage inherits Workbench {
     callback switch-page(int);
     OnlineTabs { network: true; busy: root.busy; switch-page(page) => { root.switch-page(page); } }
     Caption { text: I18n.tr("Steam 好友联机 · 实验通道", "Steam friend lobby · experimental", "Steam フレンドルーム・試験版"); }
-    Value { text: I18n.tr("双方先登录 Steam 并互加好友。TUN 需要管理员权限，使用 10.252.254.0/24；请勿关闭防火墙。AppID 480 仅用于测试，存在账号风险。", "Sign into Steam as friends. TUN needs elevation and 10.252.254.0/24. Keep your firewall on. Test AppID 480 carries account risk.", "Steam フレンド登録が必要です。TUN は管理者権限と 10.252.254.0/24 を使用します。480 はテスト用でアカウントリスクがあります。"); }
+    Value { text: I18n.tr("双方先登录 Steam 并互加好友。TUN 需要管理员权限，使用 10.252.254.0/24；请勿关闭防火墙。双方须拥有《边境》，请先打开 BRT 再接受邀请。", "Sign into Steam as friends. TUN needs elevation and 10.252.254.0/24. Keep your firewall on. Both accounts need Boundary. Open BRT before accepting invites.", "Steam フレンド登録が必要です。TUN は管理者権限と 10.252.254.0/24 を使用します。両方のアカウントで Boundary を所有し、招待を受ける前に BRT を起動してください。"); }
     HorizontalLayout { spacing: 8px;
         Command { label: "PvP"; emphasis: !root.pve; enabled: !root.active && !root.fixed; clicked => { root.pve = false; } }
         Command { label: "PvE"; emphasis: root.pve; enabled: !root.active && !root.fixed; clicked => { root.pve = true; } }

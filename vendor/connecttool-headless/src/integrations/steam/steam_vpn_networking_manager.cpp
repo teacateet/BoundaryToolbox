@@ -82,7 +82,7 @@ void SteamVpnNetworkingManager::shutdown() {
       SteamNetworkingIdentity identity;
       identity.SetSteamID(peer);
       if (messagesInterface_) {
-        messagesInterface_->CloseSessionWithUser(identity);
+        messagesInterface_->CloseChannelWithUser(identity, VPN_CHANNEL);
       }
     }
     peers_.clear();
@@ -125,11 +125,11 @@ void SteamVpnNetworkingManager::addPeer(CSteamID peerID) {
     std::lock_guard<std::mutex> lock(peersMutex_);
     peers_.insert(peerID);
   }
-  // Force a fresh session even if we already know this peer, so reconnects
-  // after a leave/rejoin can renegotiate cleanly.
+  // Reset only the BRT channel on reconnect; other channels are not ours.
+
   SteamNetworkingIdentity identity;
   identity.SetSteamID(peerID);
-  messagesInterface_->CloseSessionWithUser(identity);
+  messagesInterface_->CloseChannelWithUser(identity, VPN_CHANNEL);
   messagesInterface_->AcceptSessionWithUser(identity);
   const auto hello = connecttool::wire::encodeEnvelope(VpnMessageType::SESSION_HELLO, {});
   if (!hello) {
@@ -160,7 +160,7 @@ void SteamVpnNetworkingManager::removePeer(CSteamID peerID) {
     SteamNetworkingIdentity identity;
     identity.SetSteamID(peerID);
     if (messagesInterface_) {
-      messagesInterface_->CloseSessionWithUser(identity);
+      messagesInterface_->CloseChannelWithUser(identity, VPN_CHANNEL);
     }
     if (vpnBridge_) {
       vpnBridge_->onUserLeft(peerID);
@@ -174,7 +174,7 @@ void SteamVpnNetworkingManager::clearPeers() {
     SteamNetworkingIdentity identity;
     identity.SetSteamID(peerID);
     if (messagesInterface_) {
-      messagesInterface_->CloseSessionWithUser(identity);
+      messagesInterface_->CloseChannelWithUser(identity, VPN_CHANNEL);
     }
     if (vpnBridge_) {
       vpnBridge_->onUserLeft(peerID);

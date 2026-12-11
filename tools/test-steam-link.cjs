@@ -26,7 +26,7 @@ async function probe(command) {
 }
 (async () => {
   for(const [args, code, prefix] of [
-    [['--version'],0,'BRT/1 version 1'], [['join','42'],2,'BRT/1 error Usage:'], [['+connect_lobby','42'],2,'BRT/1 error Usage:'], [['create','6969'],2,'BRT/1 error Usage:']
+    [['--version'],0,'BRT/1 version 19.22.0'], [['join','42'],2,'BRT/1 error Usage:'], [['+connect_lobby','42'],2,'BRT/1 error Usage:'], [['create','6969'],2,'BRT/1 error Usage:']
   ]) {
     const r = spawnSync(exe,args,{encoding:'utf8',timeout:4000,windowsHide:true});
     assert.equal(r.status,code,r.error?.message); assert.ok(r.stdout.trim().startsWith(prefix));

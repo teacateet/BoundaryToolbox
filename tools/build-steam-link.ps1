@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Sdk, [Parameter(Mandatory)][string]$Wintun,
       [Parameter(Mandatory)][string]$WebRtc, [string]$CMake = 'cmake', [string]$Generator,
-      [uint32]$AppId = 480, [string]$OutputDirectory)
+      [string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'target/debug/components/steam-link' }
@@ -16,7 +16,7 @@ if ($LASTEXITCODE) { throw 'CMake build failed' }
 if ($LASTEXITCODE) { throw 'CMake install failed' }
 Copy-Item -LiteralPath $Wintun -Destination (Join-Path $OutputDirectory 'wintun.dll') -Force
 Copy-Item -LiteralPath $WebRtc -Destination (Join-Path $OutputDirectory 'steamwebrtc64.dll') -Force
-Set-Content -LiteralPath (Join-Path $OutputDirectory 'steam_appid.txt') -Value $AppId -Encoding ascii
 . (Join-Path $PSScriptRoot 'steam-link-component.ps1')
+Set-Content -LiteralPath (Join-Path $OutputDirectory 'steam_appid.txt') -Value $BoundaryAppId -Encoding ascii
 Assert-SteamComponent $OutputDirectory
 foreach ($name in $SteamLinkFiles) { Get-FileHash -LiteralPath (Join-Path $OutputDirectory $name) }

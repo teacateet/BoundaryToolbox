@@ -91,11 +91,30 @@ pub(super) fn component_dir() -> Result<PathBuf> {
         .join("components/steam-link"))
 }
 pub(super) fn component_appid() -> Result<u32> {
-    let appid = fs::read_to_string(component_dir()?.join("steam_appid.txt"))?
-        .trim()
-        .parse()?;
-    ensure!(appid > 0, "Steam AppID 无效");
-    Ok(appid)
+    let id = fs::read_to_string(component_dir()?.join("steam_appid.txt"))?;
+    ensure!(
+        id.trim() == core::APP_ID,
+        "Steam Link 需要《边境》AppID 1364020，请更新完整组件"
+    );
+    Ok(core::APP_ID.parse()?)
+}
+
+fn helper_error(reason: &str, language: i32) -> String {
+    match reason {
+        "boundary-license" => i18n::tr(language,
+            "当前 Steam 账号没有《边境》许可（1364020），请切换到拥有游戏的账号。",
+            "This Steam account has no Boundary license (1364020). Sign in with an account that owns the game.",
+            "この Steam アカウントには Boundary（1364020）のライセンスがありません。所有アカウントでログインしてください。").into(),
+        "boundary-appid" => i18n::tr(language,
+            "Steam 返回的不是《边境》AppID 1364020，请更新完整组件。",
+            "Steam did not return Boundary AppID 1364020. Update the complete component.",
+            "Steam が返した AppID は Boundary（1364020）ではありません。コンポーネントを更新してください。").into(),
+        e if e.starts_with("boundary-init ") => format!("{} {}", i18n::tr(language,
+            "Steam 初始化失败。请登录拥有《边境》的账号，并确认 Steam 与 BRT 使用同一 Windows 用户及权限。",
+            "Steam initialization failed. Sign in with a Boundary license and run Steam and BRT as the same Windows user and privilege level.",
+            "Steam の初期化に失敗しました。Boundary 所有アカウントでログインし、Steam と BRT の Windows ユーザーと権限を合わせてください。"), &e["boundary-init ".len()..]),
+        other => other.to_owned(),
+    }
 }
 
 fn spawn_helper(args: &[&str]) -> Result<(Helper, Receiver<String>)> {
@@ -177,7 +196,7 @@ fn friend_labels(line: &str) -> Option<Vec<String>> {
     )
 }
 
-pub(super) fn listen(stop: &AtomicBool, tx: &Sender<AppMessage>) {
+pub(super) fn listen(stop: &AtomicBool, tx: &Sender<AppMessage>, language: i32) {
     let mut previous_error = String::new();
     while !stop.load(Ordering::Acquire) {
         let attempt = (|| -> Result<()> {
@@ -188,7 +207,7 @@ pub(super) fn listen(stop: &AtomicBool, tx: &Sender<AppMessage>) {
                         if let Some(msg) = join_request(&line)? {
                             tx.send(msg)?;
                         } else if let Some(e) = line.strip_prefix("BRT/1 error ") {
-                            bail!("{e}");
+                            bail!("{}", helper_error(e, language));
                         } else if let Some(id) = line.strip_prefix("BRT/1 listening ") {
                             ensure!(
                                 id.parse::<u32>()? == component_appid()?,
@@ -206,6 +225,7 @@ pub(super) fn listen(stop: &AtomicBool, tx: &Sender<AppMessage>) {
         if let Err(e) = attempt {
             let err = e.to_string();
             if err != previous_error {
+                let _ = tx.send(AppMessage::SteamNotice(err.clone()));
                 let _ = tx.send(AppMessage::Log(format!(
                     "Steam 好友邀请监听不可用：{err}；稍后重试"
                 )));
@@ -228,6 +248,7 @@ pub(super) fn session(
     stop: &AtomicBool,
     commands: Receiver<String>,
     tx: &Sender<AppMessage>,
+    language: i32,
 ) -> Result<()> {
     let (op, arg) = match mode {
         Mode::Host(p, _) => ("create", p.to_string()),
@@ -254,7 +275,7 @@ pub(super) fn session(
             match recv.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
                     if let Some(msg) = line.strip_prefix("BRT/1 error ") {
-                        bail!("{msg}");
+                        bail!("{}", helper_error(msg, language));
                     }
                     if let Some(msg) = join_request(&line)? {
                         tx.send(msg)?;
@@ -334,6 +355,19 @@ pub(super) fn session(
 mod tests {
     use super::*;
     const L: u64 = 109775241012345678;
+    #[test]
+    fn license_and_init_errors_stay_distinct() {
+        assert!(helper_error("boundary-license", i18n::LANGUAGE_ZH).contains("没有《边境》许可"));
+        assert!(helper_error("boundary-appid", i18n::LANGUAGE_EN).contains("1364020"));
+        assert!(
+            helper_error("boundary-init NoSteamClient", i18n::LANGUAGE_JA)
+                .ends_with("NoSteamClient")
+        );
+        assert_eq!(
+            helper_error("TUN start failed", i18n::LANGUAGE_EN),
+            "TUN start failed"
+        );
+    }
     #[test]
     fn parses_invites_separately_from_ready() {
         assert_eq!(

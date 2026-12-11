@@ -1,3 +1,4 @@
+$BoundaryAppId = '1364020'
 $SteamLinkFiles = @('brt-steam-link.exe','steam_api64.dll','steamwebrtc64.dll','wintun.dll','steam_appid.txt','LICENSE','THIRD_PARTY_NOTICES.md')
 function Assert-SteamComponent([string]$Directory) {
     foreach ($name in $SteamLinkFiles) {
@@ -10,5 +11,5 @@ function Assert-SteamComponent([string]$Directory) {
         }
     }
     $id = (Get-Content -LiteralPath (Join-Path $Directory 'steam_appid.txt') -Raw).Trim()
-    if ($id -notmatch '^[1-9][0-9]{0,9}$' -or [uint64]$id -gt [uint32]::MaxValue) { throw 'Invalid component AppID' }
+    if ($id -cne $BoundaryAppId) { throw "Steam Link requires Boundary AppID $BoundaryAppId" }
 }

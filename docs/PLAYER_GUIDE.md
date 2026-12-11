@@ -1,8 +1,10 @@
 # BRT 玩家指南
 
-**Windows x64 · BRT 19.21.0 · live39。** 此包适用于 Steam《边境》Build 14530908，包含本地人机的玩法修复。无需下载私密仓库或手动复制 DLL。
+**Windows x64 · BRT 19.22.0 · live39。** 此包适用于 Steam《边境》Build 14530908，包含本地人机的玩法修复。无需下载私密仓库或手动复制 DLL。
 
-本次 Steam 联机使用测试 AppID `480`，好友会看到你在玩 **Spacewar**，不是《边境》的正式 AppID。双机零售验收尚未完成，房客生涯不会回写。
+本次 Steam 联机使用《边境》的 AppID `1364020`，双方须拥有游戏并使用新版 BRT。先打开 BRT 再接受好友邀请；如果只启动了原版游戏，请打开 BRT，让房主重发邀请或粘贴 Lobby ID。双机零售验收尚未完成，房客生涯不会回写。
+
+Steam Link now uses Boundary AppID 1364020 and requires a genuine Boundary license on the signed-in Steam account. Players using the old AppID 480 cannot see or join the new lobbies. All players must update together. Two-account Steam invites and end-to-end P2P gameplay have not been tested.
 
 **升级入口：**19.20.69 未启用应用内更新，首次升级到本版需一次性下载玩家包并完整解压到新目录。从 19.21.0 开始，可在「设置 → 检查更新 → 下载并安装更新」更新工具箱；校验后会自动替换随包组件并重启。先退出游戏、房间和托管专服。
 

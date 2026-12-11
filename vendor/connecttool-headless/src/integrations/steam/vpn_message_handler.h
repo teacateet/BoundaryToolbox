@@ -29,7 +29,6 @@ private:
   std::atomic<bool> running_;
   std::chrono::microseconds currentPollInterval_;
 
-  static constexpr int VPN_CHANNEL = 0;
   static constexpr std::chrono::microseconds MIN_POLL_INTERVAL{100};
   static constexpr std::chrono::microseconds MAX_POLL_INTERVAL{1000};
   static constexpr std::chrono::microseconds POLL_INCREMENT{100};

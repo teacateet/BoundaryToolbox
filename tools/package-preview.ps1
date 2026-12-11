@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([string]$OutputDirectory, [string]$Executable, [string]$Live39Component, [string]$SteamLinkDirectory, [switch]$SteamTestPreview, [switch]$PublicSpacewarPreview)
+param([string]$OutputDirectory, [string]$Executable, [string]$Live39Component, [string]$SteamLinkDirectory, [switch]$SteamTestPreview)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 if (!$Executable) { $Executable = Join-Path $root 'target/release/BRT.exe' }
@@ -20,8 +20,8 @@ if (!$template.Contains('<!--GUIDE-->') -or !$body.Contains('<table>')) { throw 
 [IO.File]::WriteAllText($guidePath, $template.Replace('<!--GUIDE-->', $body), [Text.UTF8Encoding]::new($false))
 $files = [ordered]@{'BRT.exe' = $exe.FullName; $guide = $guidePath}
 if ([version]$version -ge [version]'19.20.35') {
-    $expectedGameplay = if ($version -eq '19.21.0') {
-        if (!$SteamLinkDirectory -or (!$SteamTestPreview -and !$PublicSpacewarPreview)) { throw '19.21.0 requires an explicitly selected Steam test channel.' }
+    $expectedGameplay = if ($version -eq '19.22.0') {
+        if (!$SteamLinkDirectory) { throw '19.22.0 requires the Boundary Steam Link component.' }
         '209b339ae9bfc57d4b291c101f8cde3b20abba0739ceddce57816a2e42b29da2'
     } else { '6982f63b4542429157b3a48f99bf2daa38cf7616d3dc47e1381817f221c1a30e' }
     if (!$Live39Component -or (Get-FileHash -LiteralPath $Live39Component).Hash -ne $expectedGameplay) {
@@ -29,16 +29,11 @@ if ([version]$version -ge [version]'19.20.35') {
     }
     $files['components/gameplay/live39/Payload.dll'] = (Resolve-Path -LiteralPath $Live39Component).Path
 }
-if ($version -eq '19.21.0') { $files['PARTY.md'] = Join-Path $root 'docs/NATIVE-PARTY.md' }
+if ($version -eq '19.22.0') { $files['PARTY.md'] = Join-Path $root 'docs/NATIVE-PARTY.md' }
 $files['components/SOURCES.txt'] = Join-Path $root 'tools/component-sources.txt'
 if ($SteamLinkDirectory) {
     . (Join-Path $PSScriptRoot 'steam-link-component.ps1')
     Assert-SteamComponent $SteamLinkDirectory
-    $id = (Get-Content -LiteralPath (Join-Path $SteamLinkDirectory 'steam_appid.txt') -Raw).Trim()
-    if ($PublicSpacewarPreview -and ($version -ne '19.21.0' -or $id -ne '480')) { throw 'Public Spacewar preview is scoped to 19.21.0 / AppID 480.' }
-    if ($id -eq '480' -and !$PublicSpacewarPreview -and !$SteamTestPreview) {
-        throw 'AppID 480 is for local testing only. Use -SteamTestPreview only for a private test artifact.'
-    }
     foreach ($name in $SteamLinkFiles) { $files["components/steam-link/$name"] = Join-Path $SteamLinkDirectory $name }
 }
 $files['components/fixed-server/local-pve-host.cjs'] = Join-Path $root 'integrations/fixed-server/local-pve-host.cjs'

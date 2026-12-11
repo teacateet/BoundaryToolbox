@@ -7,7 +7,7 @@ $run = Join-Path ([IO.Directory]::CreateDirectory($EvidenceRoot).FullName) ([gui
 $player = Join-Path $run 'unpacked'
 $target = Join-Path $run 'QA 游戏目录/ProjectBoundary/Binaries/Win64'
 $ship = 'ProjectBoundarySteam-Win64-Shipping.exe'
-$expected = if ((Split-Path -Leaf $Archive) -eq 'BRT-19.21.0-preview-win64.zip') {
+$expected = if ((Split-Path -Leaf $Archive) -eq 'BRT-19.22.0-preview-win64.zip') {
     '209b339ae9bfc57d4b291c101f8cde3b20abba0739ceddce57816a2e42b29da2'
 } else { '6982f63b4542429157b3a48f99bf2daa38cf7616d3dc47e1381817f221c1a30e' }
 function Digest([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }

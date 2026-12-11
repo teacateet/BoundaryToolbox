@@ -13,7 +13,7 @@ class SteamVpnBridge;
 
 class SteamVpnNetworkingManager {
 public:
-  static constexpr int VPN_CHANNEL = 0;
+  static constexpr int VPN_CHANNEL = 0x425254; // "BRT"; do not consume channel zero.
 
   SteamVpnNetworkingManager();
   ~SteamVpnNetworkingManager();

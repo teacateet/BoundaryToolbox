@@ -116,7 +116,8 @@ impl AppController {
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = stop.clone();
         let tx = self.tx.clone();
-        let join = thread::spawn(move || steam_link::listen(&cancel, &tx));
+        let language = self.language();
+        let join = thread::spawn(move || steam_link::listen(&cancel, &tx, language));
         self.listener = Some(Worker {
             stop,
             join,
@@ -167,11 +168,13 @@ impl AppController {
         let tx = self.tx.clone();
         let core = self.core.clone();
         let cancel = stop.clone();
+        let language = self.language();
         let join = thread::spawn(move || {
-            let status = match steam_link::session(&core, &target, mode, &cancel, recv, &tx) {
-                Ok(()) => "已退出 Steam 房间".to_string(),
-                Err(e) => format!("Steam 联机失败：{e:#}"),
-            };
+            let status =
+                match steam_link::session(&core, &target, mode, &cancel, recv, &tx, language) {
+                    Ok(()) => "已退出 Steam 房间".to_string(),
+                    Err(e) => format!("Steam 联机失败：{e:#}"),
+                };
             let _ = tx.send(AppMessage::SteamEnded(status));
         });
         self.steam = Some(Worker {

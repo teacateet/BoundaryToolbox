@@ -29,16 +29,48 @@ static void emit(std::string line) {
   std::printf("BRT/1 %s\n", line.c_str()); std::fflush(stdout);
 }
 struct Stop {};
+constexpr AppId_t boundaryAppId = 1364020;
 static bool validLobby(uint64_t n) {
   CSteamID id(n);
   return id.IsValid() && id.IsLobby() && id.GetEUniverse()==k_EUniversePublic && id.GetAccountID()!=0;
 }
+static bool isBrtLobby(CSteamID lobby) {
+  return std::string_view(SteamMatchmaking()->GetLobbyData(lobby,"brt_protocol"))=="1" &&
+         validPort(number(SteamMatchmaking()->GetLobbyData(lobby,"brt_udp")));
+}
+struct LobbyLookup {
+  CSteamID lobby;
+  bool complete=false, compatible=false;
+  void request(CSteamID id) {
+    lobby=id;
+    complete=!SteamMatchmaking()->RequestLobbyData(id);
+    compatible=false;
+  }
+  STEAM_CALLBACK(LobbyLookup, onData, LobbyDataUpdate_t);
+};
+void LobbyLookup::onData(LobbyDataUpdate_t *event) {
+  if (event->m_ulSteamIDLobby!=lobby.ConvertToUint64() || event->m_ulSteamIDMember!=event->m_ulSteamIDLobby) return;
+  complete=true;
+  compatible=event->m_bSuccess && isBrtLobby(lobby);
+}
 struct Invitations {
+  LobbyLookup lookup;
+  CSteamID invitedBy;
+  Clock::time_point deadline;
+  void poll() {
+    if (!lookup.lobby.IsValid()) return;
+    if (Clock::now()<deadline && !lookup.complete) return;
+    if (Clock::now()<deadline && lookup.compatible)
+      emit("join-request "+std::to_string(lookup.lobby.ConvertToUint64())+" "+std::to_string(invitedBy.ConvertToUint64()));
+    lookup.lobby.Clear();
+  }
   STEAM_CALLBACK(Invitations, onJoin, GameLobbyJoinRequested_t);
 };
 void Invitations::onJoin(GameLobbyJoinRequested_t *event) {
-  if (validLobby(event->m_steamIDLobby.ConvertToUint64()))
-    emit("join-request "+std::to_string(event->m_steamIDLobby.ConvertToUint64())+" "+std::to_string(event->m_steamIDFriend.ConvertToUint64()));
+  if (!validLobby(event->m_steamIDLobby.ConvertToUint64())) return;
+  invitedBy=event->m_steamIDFriend;
+  deadline=Clock::now()+10s;
+  lookup.request(event->m_steamIDLobby);
 }
 static void invite(std::string_view command, CSteamID lobby) {
   if (!validLobby(lobby.ConvertToUint64()) || SteamMatchmaking()->GetLobbyOwner(lobby)!=SteamUser()->GetSteamID()) {
@@ -112,9 +144,8 @@ static void checkSubnet() {
   if (clash) throw std::runtime_error("Route overlaps 10.252.254.0/24; disconnect conflicting VPN first");
 }
 struct Lobby { CSteamID id; ~Lobby() { if(id.IsValid()) SteamMatchmaking()->LeaveLobby(id); } };
-static void run(bool host, uint64_t arg) {
+static void run(bool host, uint64_t arg, Invitations &events) {
   if (!SteamUser()->BLoggedOn()) throw std::runtime_error("Steam account is offline");
-  checkSubnet();
   auto mm = SteamMatchmaking();
   Lobby lobby;
   if (host) {
@@ -124,6 +155,13 @@ static void run(bool host, uint64_t arg) {
     if (!mm->SetLobbyData(lobby.id,"brt_protocol","1") ||
         !mm->SetLobbyData(lobby.id,"brt_udp",std::to_string(arg).c_str())) throw std::runtime_error("Could not publish game port");
   } else {
+    LobbyLookup lookup;
+    lookup.request(CSteamID(arg));
+    const auto until=Clock::now()+10s;
+    while (!lookup.complete && Clock::now()<until) {
+      input(); SteamAPI_RunCallbacks(); std::this_thread::sleep_for(20ms);
+    }
+    if (!lookup.compatible) throw std::runtime_error("Not a compatible BRT lobby or lobby data unavailable");
     auto r = result<LobbyEnter_t>(mm->JoinLobby(CSteamID(arg)));
     if (r.m_EChatRoomEnterResponse != k_EChatRoomEnterResponseSuccess || r.m_ulSteamIDLobby != arg)
       throw std::runtime_error("Lobby rejected; check ID and Steam friendship");
@@ -134,6 +172,7 @@ static void run(bool host, uint64_t arg) {
   if (!owner.IsValid() || (owner==me)!=host || !validPort(port) || std::string_view(mm->GetLobbyData(lobby.id,"brt_protocol"))!="1" ||
       (!host && !SteamFriends()->HasFriend(owner,k_EFriendFlagImmediate)))
     throw std::runtime_error("Not a compatible BRT friend lobby");
+  checkSubnet();
   SteamVpnNetworkingManager net;
   SteamVpnBridge bridge(&net);
   if (!net.initialize()) throw std::runtime_error("Steam networking unavailable");
@@ -149,6 +188,7 @@ static void run(bool host, uint64_t arg) {
   for (;;) {
     bool query=input(host?lobby.id:CSteamID{});
     SteamAPI_RunCallbacks();
+    events.poll();
     if (!SteamUser()->BLoggedOn() || owner!=mm->GetLobbyOwner(lobby.id)) throw std::runtime_error("Steam disconnected or owner left");
     if (auto failure=bridge.takeFailure()) throw std::runtime_error(*failure);
     std::set<CSteamID> allowed;
@@ -175,7 +215,7 @@ static void run(bool host, uint64_t arg) {
 int main(int argc,char **argv) {
   std::cout.rdbuf(std::cerr.rdbuf());
   std::wcout.rdbuf(std::wcerr.rdbuf());
-  if(argc==2 && std::string_view(argv[1])=="--version"){emit("version 1");return 0;}
+  if(argc==2 && std::string_view(argv[1])=="--version"){emit("version " BRT_RELEASE_VERSION);return 0;}
   if(argc==2 && std::string_view(argv[1])=="--probe-stdio"){
     emit("version 1");
     try { for (;;) { if(input()) emit("idle"); std::this_thread::sleep_for(20ms); } }
@@ -184,28 +224,22 @@ int main(int argc,char **argv) {
   bool host=argc==3 && std::string_view(argv[1])=="create";
   uint64_t arg=argc==3?number(argv[2]):0;
   bool listen=argc==2 && std::string_view(argv[1])=="listen";
-  bool probeLobby=argc==2 && std::string_view(argv[1])=="--probe-invite-lobby";
-  if (!listen && !probeLobby && (argc!=3 || (host?!validPort(arg):((std::string_view(argv[1])!="join" && std::string_view(argv[1])!="+connect_lobby") || !validLobby(arg))))) {
+  if (!listen && (argc!=3 || (host?!validPort(arg):((std::string_view(argv[1])!="join" && std::string_view(argv[1])!="+connect_lobby") || !validLobby(arg))))) {
     emit("error Usage: listen | create PORT | join LOBBY_ID | +connect_lobby LOBBY_ID | --version");return 2;
   }
-  if(!SteamAPI_Init()){emit("error Steam initialization failed; check account, AppID and elevation");return 1;}
+  SteamErrMsg initError{};
+  if(SteamAPI_InitEx(&initError)!=k_ESteamAPIInitResult_OK){
+    emit(std::string("error boundary-init ")+initError);return 1;
+  }
   int rc=0;
   try {
     Invitations events;
-    if (const char *expected=std::getenv("SteamAppId"); expected && number(expected)!=SteamUtils()->GetAppID())
-      throw std::runtime_error("Steam client returned a different AppID");
+    if (SteamUtils()->GetAppID()!=boundaryAppId) throw std::runtime_error("boundary-appid");
+    if (!SteamApps()->BIsSubscribedApp(boundaryAppId)) throw std::runtime_error("boundary-license");
     if(listen) {
       emit("listening "+std::to_string(SteamUtils()->GetAppID()));
-      for (;;) { if(input()) emit("idle"); SteamAPI_RunCallbacks(); std::this_thread::sleep_for(50ms); }
-    } else if(probeLobby) {
-      // A private diagnostic lobby, never marked as a compatible BRT game room.
-      auto r=result<LobbyCreated_t>(SteamMatchmaking()->CreateLobby(k_ELobbyTypePrivate,2));
-      if(r.m_eResult!=k_EResultOK) throw std::runtime_error("Diagnostic lobby creation rejected");
-      Lobby lobby{CSteamID(r.m_ulSteamIDLobby)};
-      emit("probe-lobby "+std::to_string(lobby.id.ConvertToUint64()));
-      const auto until=Clock::now()+45s;
-      while(Clock::now()<until) { input(lobby.id); SteamAPI_RunCallbacks(); std::this_thread::sleep_for(50ms); }
-    } else run(host,arg);
+      for (;;) { if(input()) emit("idle"); SteamAPI_RunCallbacks(); events.poll(); std::this_thread::sleep_for(50ms); }
+    } else run(host,arg,events);
   } catch(const Stop &) {} catch(const std::exception &e){emit(std::string("error ")+e.what());rc=1;}
   SteamAPI_Shutdown();return rc;
 }

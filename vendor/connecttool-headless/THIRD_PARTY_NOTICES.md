@@ -8,4 +8,4 @@ Valve Steamworks headers/import libraries are build inputs, not included here.
 steam_api64.dll and steamwebrtc64.dll require separate distribution rights.
 Wintun (WireGuard LLC) is loaded dynamically; its binary distribution terms
 are not the ConnectTool MIT license. Ship the applicable vendor notices with
-any approved release. AppID 480 is for tests, not a production entitlement.
+any approved release. Using Boundary AppID 1364020 does not grant a license or redistribution rights.
