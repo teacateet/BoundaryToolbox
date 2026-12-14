@@ -1,5 +1,5 @@
 +++ b/index.js
-@@ -1,13 +1,4 @@
+@@ -1,13 +1,5 @@
 -      else if(RPCPath === "/playerdata.PlayerDataClient/GetDataStatisticsInfo"){
 -        //console.log("[RECV] Get Data Statistics!");
 -
@@ -14,8 +14,9 @@
 -        socket.write(WrapMessageAndSerialize(MessageId, RPCPath, ResponseBytes));
 -      }
 +      else if(require('./career.cjs').handles(RPCPath)){
-+        const reply = require('./career.cjs').rpc(protobuf,RPCPath,socket,MessageBytes || Buffer.alloc(0));
++        const {reply, replay} = require('./career.cjs').rpc(protobuf,RPCPath,socket,MessageBytes || Buffer.alloc(0),localProgress);
 +        socket.write(WrapMessageAndSerialize(MessageId,RPCPath,reply));
++        if (replay && offlineLobby()) localProgress.replaySettlement(socket);
 +      }
 +++ b/index.js
 @@ -1,11 +1,1 @@

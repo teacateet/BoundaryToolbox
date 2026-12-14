@@ -212,7 +212,7 @@ function selectedLoadout(store, type, player, selection, localOwner, remote) {
 
 // 普通专服应用使用各自的房间密钥。旧大厅票据、客户端提供的玩家 ID 和公共 REST 不参与出生认证。
 function installRoomSpawn(app, getStore, type, configured = process.env.BRT_SPAWN_ROOMS,
-    signer = process.env.BRT_PROFILE_ROOM_SIGNER) {
+    signer = process.env.BRT_PROFILE_ROOM_SIGNER, progress) {
     delete process.env.BRT_PROFILE_ROOM_SIGNER;
     const signingKey = typeof signer === 'string' && /^[a-f0-9]{64}$/.test(signer) ? Buffer.from(signer, 'hex') : null;
     const definitions = configured ? JSON.parse(configured) : {};
@@ -340,6 +340,15 @@ function installRoomSpawn(app, getStore, type, configured = process.env.BRT_SPAW
     function trace(room, event, life) {
         if (room?.owner) console.log((room.fixed ? '[FIXED-SPAWN] ' : '[PVE-SPAWN] ') + JSON.stringify({run:room.run,choice:room.id.slice(4), event, life}));
     }
+    function allowedWeapon(room, store, player, selected) {
+        if (!progress || room !== local || room.members || selected.mode === 'saved') return;
+        const visible = progress.assets(player, store);
+        for (const raw of [selected.primary, selected.secondary]) {
+            if (raw === 'None') continue;
+            const id = store.nativeWeaponId(selected.role, raw);
+            if (!id || !visible(id)) fail(422, 'locked-weapon');
+        }
+    }
     function registerLocal(choice, owner, proof, run, live) {
         if (!uuid.test(choice) || !account(owner) || owner !== proof?.owner || typeof proof.verifier !== 'string' ||
             !/^[0-9a-f]{64}$/.test(proof.verifier) || !signingKey || !uuid.test(run) ||
@@ -399,11 +408,38 @@ function installRoomSpawn(app, getStore, type, configured = process.env.BRT_SPAW
                 if(!old)pending.set(key,{id,until:now+30000});
                 return res.json({verified:false});
             }
+            case 'match-result': {
+                if (!progress || room !== local || room.members || !room.owner || room.owner !== body?.authenticatedSteamId)
+                    fail(403, 'wrong-local-player');
+                if (room.careerRecorded) fail(409, 'already-settled');
+                const keys = ['connectionId', 'authenticatedSteamId', 'score', 'xp', 'kills', 'deaths', 'assists'];
+                for (const opt of ['outcome', 'headshots', 'maxKillDistance', 'maxKillDistanceCm', 'maxKillStreak', 'shotsFired', 'shotsHit', 'operators', 'weapons', 'medals', 'mapName', 'modeName', 'teams']) {
+                    if (Object.hasOwn(body, opt)) keys.push(opt);
+                }
+                shape(body, keys);
+                const { connectionId } = body;
+                const member = room.sessions.get(connectionId);
+                // session-menu is authenticated independently of the optional preorder UI acknowledgement.
+                const state = room.logins.get(room.owner);
+                const loginId = state?.session?.connectionId ?? state?.loginConnection;
+                const active = loginId ? loginId === connectionId :
+                    member && !member.closed && room.accounts.get(room.owner) === connectionId;
+                if (typeof connectionId !== 'string' || !uuid.test(connectionId) || !active)
+                    fail(403, 'inactive-member');
+                const result = progress.settle(room.owner, room.id.slice(4).toLowerCase(), body, { push: true });
+                if (!room.resultRecorded) {
+                    room.resultRecorded = true;
+                    trace(room, 'match-recorded');
+                }
+                return res.json(result);
+            }
             case 'career-settle': {
+                if (room.resultRecorded) fail(409, 'already-settled');
                 if (!room.owner || (!room.fixed && room !== current()) || room.owner !== body?.player || room.members && (!room.members.has(room.owner)||proven.get(room.owner)!==body?.connectionId)) fail(403, 'wrong-local-player');
                 const {connectionId,...record}=body;
                 if(!room.members && connectionId!==undefined)fail(400,'invalid-career-fields');
                 require('./career.cjs').settlement({...room,loginSession:room.logins.get(room.owner)?.session},record);
+                room.careerRecorded = true;
                 return res.status(204).end();
             }
             case 'birth-plan': {
@@ -412,7 +448,9 @@ function installRoomSpawn(app, getStore, type, configured = process.env.BRT_SPAW
                 if (!uuid.test(body.connectionId) || !Number.isSafeInteger(body.life) || body.life < 1)
                     fail(400, 'invalid-birth-request');
                 const selected = spawnSelection(body.selection);
-                const loadout = selectedLoadout(getStore(), type(), player, selected, room.owner, snapshotDoc);
+                const store = getStore();
+                allowedWeapon(room, store, player, selected);
+                const loadout = selectedLoadout(store, type(), player, selected, room.owner, snapshotDoc);
                 if (room.fixed) trace(room,'birth-plan-returned',body.life);
                 return res.json({ version:1, roomId:room.id, connectionId:body.connectionId,
                     authenticatedSteamId:player, life:body.life, loadout });
@@ -436,6 +474,7 @@ function installRoomSpawn(app, getStore, type, configured = process.env.BRT_SPAW
                 const snapshot = {version:1, roomId:room.id, connectionId, authenticatedSteamId:player, roles};
                 state.session = {connectionId, previousConnectionId, applied:false, snapshot};
                 state.sent = true;
+                trace(room, 'session-verified');
                 return res.json(snapshot);
             }
             case 'session-menu-applied': {
@@ -456,6 +495,7 @@ function installRoomSpawn(app, getStore, type, configured = process.env.BRT_SPAW
                 if (state.sent || active?.menu || active?.life) fail(409, 'initial-menu-already-used');
                 const roles = initialMenu(getStore(), player, room.owner,snapshotDoc);
                 state.sent = true;
+                state.loginConnection = body.connectionId;
                 return res.json({version:1, roomId:room.id, connectionId:body.connectionId,
                     authenticatedSteamId:player, roles});
             }
@@ -507,7 +547,9 @@ function installRoomSpawn(app, getStore, type, configured = process.env.BRT_SPAW
                 };
                 if (body.life === member.life && member.signature === signature) return deliver(member.output);
                 if (body.life !== member.life + 1) fail(409, 'stale-or-conflicting-life');
-                const loadout = selectedLoadout(getStore(), type(), member.player, selected, room.owner,remoteDoc);
+                const store = getStore();
+                allowedWeapon(room, store, member.player, selected);
+                const loadout = selectedLoadout(store, type(), member.player, selected, room.owner,remoteDoc);
                 const result = { version:1, roomId:req.params.room, connectionId:body.connectionId,
                     authenticatedSteamId:member.player, life:body.life, loadout };
                 member.signature = signature;
@@ -547,15 +589,17 @@ function installRoomSpawn(app, getStore, type, configured = process.env.BRT_SPAW
         try { if (input.decode(request).userId !== owner) return null; }
         catch { return null; }
         const store = getStore(), equipment = [];
+        const visible = progress && !room.members ? progress.assets(owner, store) : () => true;
         for (const role of roles) {
             const def = store.getRoleDefinition(role).role;
             if (!def) return null;
-            equipment.push({ characterId:role, pods:[...def.podScope], mobility:[...def.mobilityScope],
-                melee:[...def.meleeWeaponScope], weapons:[...def.weaponScope] });
+            equipment.push({ characterId:role, pods:[...def.podScope].filter(visible), mobility:[...def.mobilityScope].filter(visible),
+                melee:[...def.meleeWeaponScope].filter(visible), weapons:[...def.weaponScope].filter(visible) });
         }
-        // 普通本机房使用和原生 QueryAssets 一致的全解锁目录。原作另有一个语义未确定的数字字段，保留零值。
+        // 局内目录和大厅使用同一档案的解锁结果。
         return Buffer.from(output.encode({userId:owner, equipment}).finish());
     };
+    registerLocal.isShared = () => Boolean(current()?.members);
     registerLocal.reserveStatic=id=>{
         const room=rooms.get(id);if(!room)throw Error('Static room credential not configured');
         room.reserved=true;

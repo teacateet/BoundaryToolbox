@@ -1,0 +1,117 @@
+--- a/index.js
++++ b/index.js
+@@ -1,1 +1,20 @@
+-const registerLocalSpawn = require('./room-spawn.cjs').installRoomSpawn(app, getLoadoutStore, getSpawnArchiveType);
++const { createProgressStore, createArmoryProtocol, createMissionProtocol, createAssetsProtocol, progressOwner: authenticatedPlayer } = require('./profile-progress.cjs');
++function offlineLobby() {
++  const room = readRoom();
++  return room?.autoPool === true && room.mode === 'pve' && room.offline === true && room.expiresAt > Date.now() && !registerLocalSpawn.isShared();
++}
++const localProgress = createProgressStore(require('./profile-location.json').loadoutDir, undefined, offlineLobby);
++const progressOwner = socket => authenticatedPlayer(socket) && offlineLobby() && localProgress.exportStarted() ? socket.playerId : null;
++async function progressAssets(socket) {
++  const player = authenticatedPlayer(socket);
++  if (!player || !offlineLobby()) return false;
++  // 首次进大厅时等待导表。旧组件不会导表，超时后沿用它的原始库存和配装。
++  if (!localProgress.exportStarted()) await localProgress.waitForRules(socket);
++  return progressOwner(socket) === player;
++}
++let localArmory, localMission, localAssets;
++const getLocalArmory = () => (localArmory ??= createArmoryProtocol(protobuf));
++const getLocalMission = () => (localMission ??= createMissionProtocol(protobuf));
++const getLocalAssets = () => (localAssets ??= createAssetsProtocol(protobuf));
++const registerLocalSpawn = require('./room-spawn.cjs').installRoomSpawn(app, getLoadoutStore, getSpawnArchiveType,
++    undefined, undefined, localProgress);
+@@ -1,1 +1,3 @@
+   communityLoadout.watch(socket);
++  localProgress.attachSocket(socket, (name, body, sent) =>
++    socket.write(WrapJSONMessageAndSerialize(-1, name, body), sent));
+@@ -1,1 +1,2 @@
+-        let ResponseObj = {PlayerRoleDatas: playerRoleDatas, PlayerLevel: 0};
++        const progressPlayer = progressOwner(socket);
++        let ResponseObj = {PlayerRoleDatas: playerRoleDatas, PlayerLevel: progressPlayer ? localProgress.snapshot(progressPlayer).level : 0};
+@@ -1,1 +1,52 @@
++      else if(RPCPath === "/store.Store/QueryArmory" && progressOwner(socket)){
++        const player = socket.playerId;
++        const stock = localProgress.inventory(player);
++        socket.write(WrapMessageAndSerialize(MessageId, RPCPath, getLocalArmory().catalog(stock.products)));
++        socket.write(WrapJSONMessageAndSerialize(-1, "UpdateCurrencyServerCall", {unlockPoint:0, coin:stock.coins}));
++      }
++      else if(RPCPath === "/store.Store/PurchaseInArmory" && progressOwner(socket)){
++        const player = socket.playerId;
++        const armory = getLocalArmory();
++        const request = armory.purchase(MessageBytes);
++        let result = {code:2};
++        if (request) {
++          try { result = localProgress.purchase(player, request.id, request.currency); }
++          catch (error) {
++            console.error("[BRT-PVE] Failed to save armory purchase:", error.code || error.name);
++            result = {code:6};
++          }
++        }
++        if (result.code === 0) {
++          socket.write(WrapJSONMessageAndSerialize(-1, "UnlockAssetsServerCall", {items:result.items}));
++          socket.write(WrapJSONMessageAndSerialize(-1, "UpdateCurrencyServerCall", {unlockPoint:0, coin:result.coins}));
++        }
++        socket.write(WrapMessageAndSerialize(MessageId, RPCPath, armory.reply(result.code)));
++      }
++      else if(RPCPath === "/mission.Mission/QueryProgress" && progressOwner(socket)){
++        const player = socket.playerId;
++        const list = localProgress.progressions(player);
++        socket.write(WrapMessageAndSerialize(MessageId, RPCPath, getLocalMission().encode(list)));
++      }
++      else if(RPCPath === "/assets.Assets/QueryAssets" && await progressAssets(socket)){
++        const index = getDefinitionIndex();
++        const progressPlayer = socket.playerId;
++        const rulesReady = await localProgress.waitForRules(socket);
++        if (socket.destroyed || socket.writableEnded || progressOwner(socket) !== progressPlayer) return;
++        const visibleAsset = localProgress.assets(progressPlayer, getLoadoutStore());
++        const assetsProtocol = getLocalAssets();
++        const { items, bytes } = assetsProtocol.encodeCatalog(index.itemTypes, visibleAsset);
++        console.log(`[ASSETS] Returning ${items.length} items (${bytes.length} bytes)`);
++        socket.write(WrapMessageAndSerialize(MessageId, RPCPath, bytes));
++        if (!rulesReady) {
++          localProgress.waitForRules(socket, 30000).then(ready => {
++            if (!ready || socket.destroyed || socket.writableEnded || progressOwner(socket) !== progressPlayer) return;
++            const visibleNow = localProgress.assets(progressPlayer, getLoadoutStore());
++            const sent = new Set(items);
++            const added = assetsProtocol.encodeCatalog(index.itemTypes, visibleNow).items.filter(id => !sent.has(id));
++            for (const chunk of assetsProtocol.chunkUnlock(added)) {
++              socket.write(WrapJSONMessageAndSerialize(-1, "UnlockAssetsServerCall", { items: chunk }));
++            }
++          }).catch(error => console.error("[BRT-PVE] Assets refresh failed:", error.code || error.name));
++        }
++      }
+       else if(RPCPath === "/assets.Assets/QueryAssets"){
+@@ -1,1 +1,3 @@
+-        let QueryCurrencyResponse = QueryCurrencyResponseType.create({CurrencyA: 0, CurrencyB: 0, CurrencyC: 0, CurrencyD: 0, CurrencyE: 0});
++        const progressPlayer = progressOwner(socket);
++        const coinBalance = progressPlayer ? localProgress.inventory(progressPlayer).coins : 0;
++        let QueryCurrencyResponse = QueryCurrencyResponseType.create({CurrencyA: 0, CurrencyB: 0, CurrencyC: coinBalance, CurrencyD: 0, CurrencyE: 0});
+@@ -1,2 +1,9 @@
+-        const written = store.commitNativeEdit(socket.playerId, roleId, (role, definition) =>
+-          store.updateNativeEquipment(roleId, role, definition, op, itemId, skinData));
++        const progressPlayer = progressOwner(socket);
++        const visible = progressPlayer ? localProgress.assets(progressPlayer, store) : () => true;
++        const written = store.commitNativeEdit(socket.playerId, roleId, (role, definition) => {
++          if (!store.updateNativeEquipment(roleId, role, definition, op, itemId, skinData)) return false;
++          if (op === 7) return visible(role._skinToken) && visible(role._ornamentId);
++          const slot = { 1:'primaryWeapon', 2:'secondaryWeapon', 3:'meleeWeapon', 4:'mobilityModule',
++            5:'leftPylon', 6:'rightPylon', 9:'_armBadgeId', 10:'_headAccessoryId' }[op];
++          return visible(role[slot]);
++        });
+@@ -1,2 +1,12 @@
+-          bytes = mergeWeaponUpdate(store, role, weaponRoleId, scoped, Buffer.from(bytes), getSpawnArchiveType());
+-          if (!bytes) return false;
++          bytes = mergeWeaponUpdate(store, role, weaponRoleId, scoped, Buffer.from(bytes), getSpawnArchiveType());
++          if (!bytes) return false;
++          const progressPlayer = progressOwner(socket);
++          if (progressPlayer) {
++            const visible = localProgress.assets(progressPlayer, store);
++            const weapon = getSpawnArchiveType().decode(bytes).WeaponArchive;
++            const skin = weapon.Skin;
++            if (!visible(scoped) || !visible(skin?.WeaponOrnament) || !visible(skin?.SpecialSlot) ||
++                !visible(skin?.SkinInfo?.Id) || !visible(skin?.SkinInfo?.Type) ||
++                (weapon.Parts || []).some(part => !visible(part.PartId) || !visible(part.Ornament?.Info?.Id) ||
++                  !visible(part.Ornament?.Info?.Type) || !visible(part.Ornament?.SpecialSlot) || !visible(part.Ornament?.Ornament))) return false;
++          }

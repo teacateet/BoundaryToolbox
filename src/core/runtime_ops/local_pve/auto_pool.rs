@@ -118,7 +118,7 @@ fn start_room(files: &LaunchFiles, plan: local_pve::Plan, cancel: &AtomicBool, g
     let spawn_proof = grant.as_ref().map(spawn_room::Grant::proof);
     let ready = plan.launch_while(
         files,
-        move |cmd| { if let Some(g) = grant { g.attach(cmd); } },
+        move |cmd| { if let Some(g) = grant { g.attach_auto_room(cmd); } },
         || {
             ensure!(!cancel.load(Ordering::Acquire), "选择已撤销");
             Ok(())
@@ -508,10 +508,11 @@ impl Pool {
 pub(in crate::core::runtime_ops) fn launch_pool(
     home: &Path,
     files: &LaunchFiles,
-    lobby: impl FnOnce(&str) -> Result<Child>,
+    lobby: impl FnOnce(&str, &Path) -> Result<Child>,
     stopped: impl FnOnce(String) + Send + 'static,
 ) -> Result<()> {
     let profile = Deployment::verified(home, files)?;
+    let rules = local_profile::progression_rules_path(&profile.lease);
     let mut pool = Pool::open(home, profile)?;
     pool.publish(None)?;
     let name = pool.pipe.clone();
@@ -534,7 +535,7 @@ pub(in crate::core::runtime_ops) fn launch_pool(
                 }
             }
         })?;
-    match lobby(&name) {
+    match lobby(&name, &rules) {
         Ok(child) => tx
             .send(child)
             .map_err(|_| anyhow::anyhow!("大厅监控已退出")),

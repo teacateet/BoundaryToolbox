@@ -220,7 +220,7 @@ function prepare(sourcePath, homePath, kit) {
     'session-progress.patch', 'ready-room.patch', 'region-catalog.patch', 'region-qos.patch',
     'native-equip-appearance.patch', 'local-ticket.patch', 'probe-secondary.patch',
     'retail-weapon-defaults.patch', 'retail-role-weapons.patch', 'retail-equipment-defaults.patch', 'room-spawn.patch',
-    'legacy-client.patch']
+    'legacy-client.patch', 'profile-progress.patch']
     .map(name => hunks(readFile(kit, name)));
   const files = new Map();
   directory(path.join(source, 'game'));
@@ -302,7 +302,7 @@ function prepare(sourcePath, homePath, kit) {
       'const DATA_DIR = path.join(__dirname, "..", "data", "loadouts");',
       'const DATA_DIR = require("../profile-location.json").loadoutDir;')));
     files.set('profile-location.json', Buffer.from(JSON.stringify({ source, sourceKind, loadoutDir, careerDir })));
-    for (const name of ['party.cjs','party.proto','party-runtime.cjs','party-link.cjs','career.cjs', 'native-menu.cjs', 'bot-mode-catalog.json', 'session-progress.cjs', 'ready-room.cjs', 'room-spawn.cjs', 'spawn-parts.cjs', 'receiver-main.json', 'role-paint-scope.cjs', 'role-paint-scopes.json', 'legacy-client.cjs']) {
+    for (const name of ['party.cjs','party.proto','party-runtime.cjs','party-link.cjs','career.cjs', 'profile-progress.cjs', 'progression-rules.cjs', 'native-menu.cjs', 'bot-mode-catalog.json', 'session-progress.cjs', 'ready-room.cjs', 'room-spawn.cjs', 'spawn-parts.cjs', 'receiver-main.json', 'role-paint-scope.cjs', 'role-paint-scopes.json', 'legacy-client.cjs']) {
       files.set(name, readFile(kit, name));
     }
     files.set('LICENSE.txt', readFile(kit, 'release-084-LICENSE.txt'));

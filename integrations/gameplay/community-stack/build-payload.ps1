@@ -13,6 +13,7 @@ param(
     # 仅用于本机覆盖工程默认的 v145；不传时行为与原来一致。
     [string]$MSBuildPath = '',
     [string]$PlatformToolset = '',
+    [switch]$StageOnly,
     [ValidatePattern('^[a-zA-Z0-9_-]{1,32}$')][string]$BuildLabel = 'live34'
 )
 $ErrorActionPreference = 'Stop'
@@ -124,6 +125,13 @@ if ($IncludePveLayers -and $IncludeFirstLoadout) { $ownerModules += 'community-p
 if ($IncludePveLayers) { $ownerModules += 'naval-round-balance' }
 if ($IncludePveLayers) { $ownerModules += 'naval-spawn-single' }
 if ($IncludePveLayers) { $ownerModules += 'naval-hud-isolate' }
+if ($IncludePveLayers -and $IncludeFirstLoadout) {
+    # 此层使用 community-party-spawn 的按账号连接表，并保留共享房间的生涯结算。
+    $ownerModules += 'community-local-settlement'
+    $progressionHeader = Join-Path $kits 'community-progression-tables/ProgressionTables.hpp'
+    Copy-Item -LiteralPath $progressionHeader -Destination (Join-Path $top 'BrtInventory/ProgressionTables.hpp')
+    $manifest.headers += [ordered]@{ path = 'community-progression-tables/ProgressionTables.hpp'; sha256 = (Get-FileHash -LiteralPath $progressionHeader).Hash.ToLowerInvariant() }
+}
 foreach ($ownerModule in $ownerModules) {
     $moduleDirectory = Join-Path $kits $ownerModule
     $modulePatch = Join-Path $moduleDirectory 'main.patch'
@@ -202,6 +210,7 @@ foreach ($file in $inputs) { if (!(Test-Path -LiteralPath (Join-Path $top $file)
 $manifest.translationUnits = $inputs
 $manifestPath = Join-Path $out 'build-manifest.json'
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+if ($StageOnly) { $manifest | ConvertTo-Json -Depth 6; return }
 $msbuild = $MSBuildPath
 if (!$msbuild -or !(Test-Path -LiteralPath $msbuild)) {
     $msbuild = 'C:\Program Files\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe'

@@ -1,0 +1,266 @@
+diff --git a/ProjectReboundMainDLL/BrtInventory/RoomHttp.cpp b/ProjectReboundMainDLL/BrtInventory/RoomHttp.cpp
+--- a/ProjectReboundMainDLL/BrtInventory/RoomHttp.cpp
++++ b/ProjectReboundMainDLL/BrtInventory/RoomHttp.cpp
+@@ -106,4 +106,10 @@
+ void RoomHttp::Leave(const Name& connection) const {
+     Post(L"leave",{{"connectionId",connection}},204);
+ }
++void RoomHttp::RecordMatchResult(const Member& member, Json result) const {
++    if (member.room != room_) throw std::invalid_argument("room mismatch");
++    result["authenticatedSteamId"] = member.steam;
++    result["connectionId"] = member.connection;
++    Post(L"match-result", result, 200, true);
++}
+ } // namespace brt::spawn
+diff --git a/ProjectReboundMainDLL/BrtInventory/RoomHttp.hpp b/ProjectReboundMainDLL/BrtInventory/RoomHttp.hpp
+--- a/ProjectReboundMainDLL/BrtInventory/RoomHttp.hpp
++++ b/ProjectReboundMainDLL/BrtInventory/RoomHttp.hpp
+@@ -26,6 +26,7 @@
+     std::string InitialMenu(const Name& connection) const;
+     std::string Prepare(const Name& connection, std::uint64_t life, const Selection& chosen) const;
+     void Leave(const Name& connection) const;
++    void RecordMatchResult(const Member& member, Json result) const;
+ };
+
+ } // namespace brt::spawn
+diff --git a/ProjectReboundMainDLL/Client/AutoConnect.cpp b/ProjectReboundMainDLL/Client/AutoConnect.cpp
+--- a/ProjectReboundMainDLL/Client/AutoConnect.cpp
++++ b/ProjectReboundMainDLL/Client/AutoConnect.cpp
+@@ -9,6 +9,8 @@
+ #include "../SDK/ProjectBoundary_parameters.hpp"
+ #include "../Libs/json.hpp"
+ #include "DeathMenu.sdk.hpp"
++#include "../BrtInventory/ArmoryNewFlags.hpp"
++#include "../BrtInventory/ProgressionTables.hpp"
+ #include "../BrtInventory/FirstEquip.hpp"
+
+ #include <Windows.h>
+@@ -48,6 +50,7 @@
+
+ void InitClientArmory()
+ {
++    if (brt::local_settlement::ManagedLobby()) return;
+     for (UObject* obj : getObjectsOfClass(UPBArmoryManager::StaticClass(), false))
+     {
+         auto* DefaultConfig = static_cast<UPBArmoryManager*>(obj);
+@@ -181,9 +184,31 @@
+         BrtDeathMenu::OptionClicked(sender, option);
+ }
+
++static bool BrtHasNewInSlots(UPBCustomizeManager* manager, const FName* id)
++{
++    return brt::local_settlement::QuerySlots(manager, id,
++        loginCompleted.load() && gameThreadId.load() == GetCurrentThreadId());
++}
++
++void BrtInstallNewFlags()
++{
++    if (!brt::local_settlement::ManagedLobby()) return;
++    // Steam Build 14530908, verified by live47_install before installing the component.
++    InstallInlineHook({"HasNewInWeaponSlots", &brt::local_settlement::originalSlotQuery,
++        0x16ce440, reinterpret_cast<void*>(BrtHasNewInSlots)});
++}
++
++void BrtObservePostMatch(SDK::UObject* object, std::string_view event, void* args)
++{
++    if (loginCompleted.load() && gameThreadId.load() == GetCurrentThreadId())
++        brt::local_settlement::ClientEvent(object, event, args);
++}
++
+ void PumpPendingClientCommands()
+ {
++    // The read-only SDK calls in a red-dot query also dispatch ProcessEvent.
++    if (brt::local_settlement::queryingSlots) return;
+     static thread_local bool pumping = false;
+     const bool loggedIn = loginCompleted.load() && gameThreadId.load() == GetCurrentThreadId();
+     if (pumping || (!loggedIn && !brtLocalMenuThread))
+     {
+@@ -205,7 +230,9 @@
+     brt::bots::Menu(world, localPlayer);
+     brt::room_count::Client(world, localPlayer);
++    brt::progression_tables::Tick(world);
+     if (!loggedIn) return;
++    brt::local_settlement::ClientTick(*world, *localPlayer);
+     brt::dusty::Tick(world, false);
+     brt::steam_names::Tick(world, localPlayer);
+     BrtDeathMenu::Tick(world, localPlayer);
+     BrtFirstEquip::Tick(world, localPlayer);
+diff --git a/ProjectReboundMainDLL/Hooking/HookCore.cpp b/ProjectReboundMainDLL/Hooking/HookCore.cpp
+--- a/ProjectReboundMainDLL/Hooking/HookCore.cpp
++++ b/ProjectReboundMainDLL/Hooking/HookCore.cpp
+@@ -4,6 +4,7 @@
+
+ #include "HookCore.h"
+ #include "../Core/GameOffsets.h"
++#include "../BrtInventory/ProcessEventCache.hpp"
+ #include "../Logging/LogManager.h"
+ #include <Windows.h>
+
+@@ -121,27 +122,18 @@
+     return EClientProcessEventKind::None;
+ }
+
+ const FCachedProcessEventInfo& GetProcessEventInfo(SDK::UFunction* Function)
+ {
+-    // ProcessEvent is broad and hot; cache classification per game thread by UFunction pointer.
+-    thread_local std::unordered_map<SDK::UFunction*, FCachedProcessEventInfo> Cache;
+-
+-    auto existing = Cache.find(Function);
+-    if (existing != Cache.end())
+-    {
+-        return existing->second;
+-    }
+-
+-    FCachedProcessEventInfo info{};
+-    if (Function)
+-    {
+-        info.FullName = Function->GetFullName();
+-        info.ServerKind = ClassifyServerProcessEvent(info.FullName);
+-        info.ClientKind = ClassifyClientProcessEvent(info.FullName);
+-    }
+-
+-    auto insertResult = Cache.emplace(Function, std::move(info));
+-    return insertResult.first->second;
++    // ProcessEvent is broad and hot; validate UFunction identity on lookup so
++    // GC pointer reuse across map travel cannot return a stale name/kind.
++    thread_local brt::local_settlement::ProcessEventCache<FCachedProcessEventInfo> Cache;
++    return Cache.Get(Function, [](SDK::UFunction* fn) {
++        FCachedProcessEventInfo info{};
++        info.FullName = fn->GetFullName();
++        info.ServerKind = ClassifyServerProcessEvent(info.FullName);
++        info.ClientKind = ClassifyClientProcessEvent(info.FullName);
++        return info;
++    });
+ }
+
+ bool IsLateJoinRoleQuery(EServerProcessEventKind kind)
+@@ -227,6 +219,8 @@
+     InstallInlineHooks(ServerHooks);
+ }
+
++void BrtInstallNewFlags();
++
+ void InitClientHook()
+ {
+     const FInlineHookSpec ClientHooks[] = {
+@@ -238,4 +232,5 @@
+     };
+
+     InstallInlineHooks(ClientHooks);
++    BrtInstallNewFlags();
+ }
+diff --git a/ProjectReboundMainDLL/Hooking/ClientHooks.cpp b/ProjectReboundMainDLL/Hooking/ClientHooks.cpp
+--- a/ProjectReboundMainDLL/Hooking/ClientHooks.cpp
++++ b/ProjectReboundMainDLL/Hooking/ClientHooks.cpp
+@@ -27,6 +27,7 @@
+ void BrtRoleConfirmed(SDK::UObject* sender, const SDK::FName& role);
+ void BrtOptionClicked(SDK::UObject* sender, int option);
+ void BrtTitleMenuReady();
++void BrtObservePostMatch(SDK::UObject* object, std::string_view event, void* args);
+
+ // ======================================================
+ //  ProcessEventHookClient — client-side dispatch
+@@ -35,7 +36,8 @@
+ void ProcessEventHookClient(UObject *Object, UFunction *Function, void *Parms)
+ {
+     const FCachedProcessEventInfo& EventInfo = GetProcessEventInfo(Function);
++    BrtObservePostMatch(Object, EventInfo.FullName, Parms);
+     if (brt::witness::Receive(Object, EventInfo.FullName, Parms)) return;
+     if (brt::airlock::Receive(Object, EventInfo.FullName, Parms, BrtHeadRadar::CurrentLocalRoom)) return;
+     if (brt::hook_delivery::Receive(Object, EventInfo.FullName, Parms)) return;
+     if (brt::capture::Receive(Object, EventInfo.FullName, Parms, BrtHeadRadar::CurrentLocalRoom)) return;
+diff --git a/ProjectReboundMainDLL/Hooking/ServerEventHooks.cpp b/ProjectReboundMainDLL/Hooking/ServerEventHooks.cpp
+--- a/ProjectReboundMainDLL/Hooking/ServerEventHooks.cpp
++++ b/ProjectReboundMainDLL/Hooking/ServerEventHooks.cpp
+@@ -3,7 +3,8 @@
+
+ #include "ServerEventHooks.h"
+ #include "../BrtInventory/CareerSettlement.hpp"
+ #include "HookCore.h"
++#include "../BrtInventory/NativePostMatchServer.hpp"
+ #include "../BrtInventory/Airlock.hpp"
+ #include "../Core/GameOffsets.h"
+ #include "../Logging/LogManager.h"
+@@ -33,7 +34,7 @@
+ void ProcessEventHook(UObject *Object, UFunction *Function, void *Parms)
+ {
+     const FCachedProcessEventInfo& EventInfo = GetProcessEventInfo(Function);
+-    if (EventInfo.FullName == "Function ProjectBoundary.PBPlayerController.ClientMatchHasEnded")
++    if (!brt::local_settlement::Enabled() && EventInfo.FullName == "Function ProjectBoundary.PBPlayerController.ClientMatchHasEnded")
+         brt::career::Observe(Object, Parms);
+     brt::birth_trace::Scope birthTrace(Object, EventInfo.FullName, Parms);
+     if (EventInfo.FullName == "Function ProjectBoundary.PBPlayerState.ClientInitFieldMod")
+@@ -76,7 +77,11 @@
+     if (brt::airlock::DuplicateTransit(Object, EventInfo.FullName, Parms)) return;
+     brt::airlock::Publish(Object, EventInfo.FullName, Parms);
+     brt::respawn_kit::Scope respawnOrder(Object, EventInfo.FullName, Parms);
+-    if (EventInfo.ServerKind == EServerProcessEventKind::MatchHasEnded)
++    if (brt::local_settlement::Enabled())
++    {
++        if (brt::local_settlement::ObserveServerEvent(Object, EventInfo.FullName, Parms)) return;
++    }
++    else if (EventInfo.ServerKind == EServerProcessEventKind::MatchHasEnded)
+     {
+         HandleServerMatchEndSignal("process_event_match_has_ended");
+     }
+diff --git a/ProjectReboundMainDLL/Hooking/ServerLogicHooks.cpp b/ProjectReboundMainDLL/Hooking/ServerLogicHooks.cpp
+--- a/ProjectReboundMainDLL/Hooking/ServerLogicHooks.cpp
++++ b/ProjectReboundMainDLL/Hooking/ServerLogicHooks.cpp
+@@ -7,6 +7,7 @@
+
+ #include "ServerLogicHooks.h"
+ #include "HookCore.h"
++#include "../BrtInventory/NativePostMatchServer.hpp"
+ #include "../BrtInventory/BotPreference.hpp"
+ #include "../BrtInventory/PracticeRoster.hpp"
+ #include "../BrtInventory/RoomCount.hpp"
+@@ -221,12 +222,15 @@
+         }
+     }
+
++    if (brt::local_settlement::Tick(World, NetDriver, DidProcStartMatch))
++        HandleServerMatchEndSignal("local_terminal_round_state");
++
+     APBGameState *CurrentGameState = GetPBGameState();
+     if (CurrentGameState && !CurrentGameState->IsRoundInProgress())
+     {
+         const std::string RoundState = CurrentGameState->RoundState.ToString();
+
+-        if (DidProcStartMatch && IsTerminalRoundState(RoundState))
++        if (!brt::local_settlement::Enabled() && DidProcStartMatch && IsTerminalRoundState(RoundState))
+         {
+             std::string reason = "round_state_" + RoundState;
+             HandleServerMatchEndSignal(reason.c_str());
+diff --git a/ProjectReboundMainDLL/Server/RoundManager.cpp b/ProjectReboundMainDLL/Server/RoundManager.cpp
+--- a/ProjectReboundMainDLL/Server/RoundManager.cpp
++++ b/ProjectReboundMainDLL/Server/RoundManager.cpp
+@@ -1,5 +1,6 @@
+ // RoundManager.cpp
+ #include "RoundManager.h"
++#include "../BrtInventory/NativePostMatchServer.hpp"
+ #include "../BrtInventory/PostMatch.hpp"
+ #include "../BrtInventory/ModeLayer.hpp"
+ #include "../Config/Config.h"
+@@ -35,7 +36,8 @@
+     void DelayedExitAfterMatchEnd(std::string reason, ULONGLONG deadlineMs)
+     {
+         const auto start = GetTickCount64();
+-        while (!gPostMatch.Drained(GetTickCount64() - start) && GetTickCount64() - start < deadlineMs)
++        while ((!gPostMatch.Drained(GetTickCount64() - start) || brt::local_settlement::archiving.load()) &&
++               GetTickCount64() - start < deadlineMs)
+             Sleep(250);
+
+         gServerShutdownRequested.store(true);
+diff --git a/ProjectReboundMainDLL/Loadout/LoadoutFix.cpp b/ProjectReboundMainDLL/Loadout/LoadoutFix.cpp
+--- a/ProjectReboundMainDLL/Loadout/LoadoutFix.cpp
++++ b/ProjectReboundMainDLL/Loadout/LoadoutFix.cpp
+@@ -31,6 +31,9 @@
+ void HandleEquipErrorSwallow(UObject* Object, UFunction* Function, void* Parms,
+                               const std::string& funcName)
+ {
++    if (!Parms)
++        return;
++
+     if (funcName.find("OnEquipCharacterSlotComplete") != std::string::npos)
+     {
+         auto* P = static_cast<Params::PBDetailedWeaponDataWidget_OnEquipCharacterSlotComplete*>(Parms);

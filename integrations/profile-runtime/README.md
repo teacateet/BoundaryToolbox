@@ -16,7 +16,7 @@
 
 三种来源均只使用所选 `<Win64>/BoundaryMetaServer-main/data/loadouts/<playerId>.json`。此路径已经是本地目录连接时，复用其实际目标；首次安装仅在首次写入时创建。独立 main 本无原生持久化目录，此处采用发布版存储约定。工具箱不读取或导入发布包自带的示例档案、不扫描备份、不跨安装合并，不把托管应用目录当存档。两个已存在的大小写精确键仍独立；唯一别名才复用原键。
 
-`<installer_home>/profile-runtime/apps/<SHA-256>/profile-location.json` 记录 `source`、`sourceKind` 和 `loadoutDir`。服务仅监听回环，本机匹配服务固定在回环，无云同步。启动器检查实际档案路径和工具箱目录的 Windows 卷类型，拒绝 UNC 和映射网络卷。不要将档案放入另行配置的云同步目录。[Windows 卷类型](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew)
+`<installer_home>/profile-runtime/apps/<SHA-256>/profile-location.json` 记录 `source`、`sourceKind`、`loadoutDir` 和 `careerDir`。服务仅监听回环，本机匹配服务固定在回环，无云同步。启动器检查实际档案路径和工具箱目录的 Windows 卷类型，拒绝 UNC 和映射网络卷。不要将档案放入另行配置的云同步目录。[Windows 卷类型](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew)
 
 ## 本机人机匹配
 
@@ -24,8 +24,32 @@
 
 房间管理器只需调用 `local_profile::running_pve_room_lease(installer_home, &launch_files(target)) -> Result<Option<PathBuf>>`。它只读核验此安装正在监听的本机档案进程、当前 KIT 的 receipt、应用和档案路径；返回 `Some(<home>/profile-runtime/pve-ready-<实际运行应用摘要>.json)` 或 `None`，不创建记录、不猜测最近目录。拒绝其他目标、旧 KIT 的进程、菜单组件漂移和非普通记录文件。写入方应在刷新前复核归属，按[房间记录的字段、续期和撤销约定](../native-menu/RESULT.md)原子替换。API 只确认档案服务，游戏服的进程、地图、模式及端口仍由写入方确认。
 
+## 单人 PvE 进度和结算
+
+正常打完本机单人对局后，专服向托管档案服务提交赛果。服务校验签名房间、账号和当前连接，以对局 ID 去重。重试不会重复发放奖励，内容冲突的重试会被拒绝。结算记录和军械库购买记录保存在 `loadoutDir/.pve-progress/<SteamID>/`。旧配装和默认装备仍可用。
+
+单人自动房使用 `match-result`，共享房和固定好友房沿用原生涯接口。查询生涯时将本机进度与 `careerDir` 下的旧统计合并，累计场次和击杀，保留最高纪录，不改写旧生涯文件。档案连接中断后，同账号返回本机大厅，在两分钟内读取生涯时可按连接补发一次最近的结算。
+
+大厅从 Steam Build 14530908 导出等级、挑战、物品和商店规则。启动器按托管应用摘要指定 `profile-runtime/pve-ready-<摘要>.rules.json`。旧玩法组件没有导出时沿用原库存查询。完整结算需要用[组合脚本](../gameplay/community-stack/build-payload.ps1)构建包含进度模块的玩法组件，已发布的 `live71a` 不含该模块。
+
+房间日志里的 `match_end_detected`、`result-archived`、`native-exit-sent` 分别表示检测到结束、成绩落盘和通知离场。核对客户端原生结算页时，在游戏 Win64 目录的 `logs/BRT-postmatch-<PID>.log` 查看 `native-page-active` 和 `native-data-ready`。
+
 ## 复验
 
-在项目根目录运行 `node integrations/profile-runtime/verify.cjs`。可用 `PROFILE_TEST_RELEASE` 指定原版 ZIP，`PROFILE_TEST_MAIN` 和 `PROFILE_TEST_MAIN_MODULES` 指定独立 main 的源码与依赖。原本机基线仍由 `PROFILE_TEST_SOURCE`、`PROFILE_TEST_MODULES` 提供。测试使用合成账号、随机回环端口和独立探针，不启动游戏。对待发布 EXE 执行 `node integrations/profile-runtime/verify-menu.cjs --embedded <BRT.exe>` 可只读核对菜单组件。[结果及完整指纹](RESULT.md)
+在项目根目录运行以下命令。若要覆盖零售规则和协议编码，分别将 `BRT_TEST_RETAIL_RULES` 指向大厅导出的规则文件，将 `NODE_PATH` 指向含 `protobufjs` 的 MetaServer `node_modules`。缺少规则时会跳过两项零售数据测试。
+
+```powershell
+node --test integrations/profile-runtime/profile-progress.test.cjs integrations/profile-runtime/progression-rules.test.cjs integrations/fixed-server/local-pve-host.test.cjs
+cargo test --locked --bin BRT
+```
+
+用干净的 ProjectRebound `74c68ac3e6007c36248c442a281c2b7b831cc53a` 源码和新的输出目录检查组合补丁。PowerShell 7 下执行以下命令，去掉 `-StageOnly` 可继续用 MSBuild 编译。
+
+```powershell
+pwsh -NoProfile -File integrations/gameplay/community-stack/build-payload.ps1 `
+  -SourceRoot $projectReboundSource -OutputDirectory $payloadOutput -Version main `
+  -IncludeBirthTrace -IncludePreorderReady -IncludeOwnerGameplay -IncludeNativeArchive `
+  -IncludeFirstLoadout -IncludePveLayers -BuildLabel pve-progress -StageOnly
+```
 
 `pack-release.cjs <Release.zip>` 供维护时重建源码包，只接受固定 SHA-256 的官方资产。压缩内容是可解压查看的 UTF-8 JSON，键为源码路径，值为原始文本。清单仅含 3 份 JS 和 41 份 protobuf；许可证与源码包一并嵌入。安装时不执行生成器，也不下载源码。[源文件生成规则](pack-release.cjs) · [发布版到已测基线的差异](release-084.patch) · [原始许可证](release-084-LICENSE.txt)

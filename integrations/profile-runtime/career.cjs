@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { progressOwner } = require('./profile-progress.cjs');
 const totals = new Set('Games Wins Loses Kill Death Headshot Hit Fire KdMultiple1000 KillStreak KillDistance KillInOneLife'.split(' '));
 const roles = new Set('UsageCount UsageTime Kill Death Score Level Exp KillInOneLife'.split(' '));
 const weapons = new Set('Fire Hit Kill Damage Headshot'.split(' '));
@@ -82,18 +83,36 @@ const prefix='/playerdata.PlayerDataClient/';
 const writeRoutes=new Set(['AddDataStatisticsInfo','InternalAddDataStatisticsInfo','InternalSetDataStatisticsInfo','InternalBatchAddDataStatisticsInfo'].map(x=>prefix+x));
 const record='/eventtracking.EventTracking/Record', get=prefix+'GetDataStatisticsInfo';
 function handles(route) { return route === get || route === record || writeRoutes.has(route); }
+// 旧版及共享房写入 data/career，单人进度按局保存。只在读取时合并，保留原档及 int64 精度。
+function combinedStats(career, progress) {
+    const merged = new Map(Object.entries(career));
+    for (const {Key, Value} of progress) {
+        const old = BigInt(merged.get(Key) ?? 0), value = BigInt(Value);
+        let next = old + value;
+        if (/^(KdMultiple1000|KillStreak|KillDistance|KillInOneLife)_/.test(Key)) {
+            next = old > value ? old : value;
+        } else if (/^(Level|Exp)_/.test(Key)) {
+            next = value;
+        }
+        merged.set(Key, String(next > max ? max : next));
+    }
+    return Array.from(merged, ([Key, Value]) => ({Key, Value}));
+}
 let schemas;
-function rpc(proto,route,socket,bytes) {
+function rpc(proto,route,socket,bytes,progress) {
     schemas ??= [proto.loadSync('./game/proto/Response/GetDataStatisticsInfoResponse.proto'),
         proto.loadSync('./game/proto/Response/eventtracking.proto')];
     const type = (i,n) => schemas[i].lookupType('ProjectBoundary.'+n);
-    let status=0, rows=[];
+    let status=0, rows=[], replay=false;
     try {
         check(bytes.length <= 1048576);
         if (route === get) {
             const id = account(socket.joinAuthenticated && socket.playerId), req = type(0,'CareerGetReq').decode(bytes);
             check(!req.userId || req.userId === id);
-            rows = Object.entries(runtime().load(id).datapoints).map(([Key,Value])=>({Key,Value}));
+            const career = runtime().load(id).datapoints;
+            const local = progress && progressOwner(socket) === id;
+            rows = combinedStats(career, local && progress.snapshot(id).completed ? progress.datapoints(id) : []);
+            replay = !!local;
         } else if (route === record) {
             const {events} = type(1,'RecordReq').decode(bytes);
             // 只记录数量，不记录任意 event.data、昵称、凭据或 originId。
@@ -105,6 +124,6 @@ function rpc(proto,route,socket,bytes) {
         }
     } catch { status=400; }
     const out = route === get ? type(0,'GetDataStatisticsInfoResponse') : type(1,'RecordResp');
-    return out.encode(out.fromObject({StatusCode:status,Datapoints:rows})).finish();
+    return {reply:out.encode(out.fromObject({StatusCode:status,Datapoints:rows})).finish(), replay};
 }
-module.exports = { store, handles, rpc, settlement };
+module.exports = { store, handles, rpc, settlement, combinedStats };

@@ -36,6 +36,9 @@ if ($SteamLinkDirectory) {
     Assert-SteamComponent $SteamLinkDirectory
     foreach ($name in $SteamLinkFiles) { $files["components/steam-link/$name"] = Join-Path $SteamLinkDirectory $name }
 }
+foreach ($name in @('profile-progress.cjs','profile-progress.patch','progression-rules.cjs')) {
+    $files["components/profile-runtime/$name"] = Join-Path $root "integrations/profile-runtime/$name"
+}
 $files['components/fixed-server/local-pve-host.cjs'] = Join-Path $root 'integrations/fixed-server/local-pve-host.cjs'
 foreach ($rel in @('profile-runtime/release-084-LICENSE.txt','profile-runtime/release-084-code.json.gz','profile-runtime/party.cjs','profile-runtime/party.proto','profile-runtime/party-runtime.cjs','profile-runtime/party-link.cjs','profile-runtime/prepare.cjs','profile-runtime/release-084.patch','profile-runtime/rest-role-key.patch','profile-runtime/career.patch','profile-runtime/career.cjs','profile-runtime/pack-release.cjs','loadout/deploy.cjs','loadout/projection.cjs','loadout/native-role-write.patch','match-ui/role-read-case.patch','native-menu/native-menu.cjs','native-menu/bot-mode-catalog.json','native-menu/playlist.patch')) {
     $files["components/$rel"] = Join-Path $root "integrations/$rel"

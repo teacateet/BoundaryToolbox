@@ -509,9 +509,10 @@ impl InstallerCore {
         let files = self.validate_launch_files(target_win64, LaunchMode::Pve)?;
         let notice = self.launch_login_server(&files)?;
         let core = self.clone();
-        local_pve_lease::launch_pool(&self.installer_home, &files, |pipe| {
+        local_pve_lease::launch_pool(&self.installer_home, &files, |pipe, rules| {
             ensure_steam_game_idle()?;
             game_client_command(target_win64, &files.game_exe, LaunchMode::Pve)
+                .env(local_profile::RULES_ENV, rules)
                 .arg(format!("-pipe={pipe}"))
                 .spawn()
                 .context("启动原作大厅失败")

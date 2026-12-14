@@ -9,10 +9,13 @@ pub(in crate::core) use crate::core::local_profile::legacy_client::active_owner;
 
 const ROOM: &str = "BRT_LOCAL_SPAWN_ROOM";
 const TOKEN: &str = "BRT_LOCAL_SPAWN_TOKEN";
+const POSTMATCH_ENV: &str = "BRT_LOCAL_POSTMATCH";
 
 pub(in crate::core) fn clear(cmd: &mut Command) {
     cmd.env_remove("BRT_PARTY_CONFIG").env_remove("BRT_SHARED_ROOM").env_remove(ROOM)
         .env_remove(TOKEN)
+        .env_remove(POSTMATCH_ENV)
+        .env_remove(crate::core::local_profile::RULES_ENV)
         .env_remove("BRT_SPAWN_ROOMS")
         .env_remove(room_attestation::ENV);
 }
@@ -62,6 +65,14 @@ impl Grant {
         Ok(self)
     }
 
+    // 固定房走 attach，共享房有成员名单。仅单人自动房启用完整的本机结算。
+    pub(in crate::core::runtime_ops) fn attach_auto_room(&self, cmd: &mut Command) {
+        self.attach(cmd);
+        if self.members.is_none() {
+            cmd.env(POSTMATCH_ENV, "1");
+        }
+    }
+
     pub(in crate::core) fn attach(&self, cmd: &mut Command) {
         if self.members.is_some() { cmd.env("BRT_SHARED_ROOM","1"); }
         cmd.env(ROOM, &self.room).env(TOKEN, &self.token);
@@ -79,5 +90,29 @@ impl Grant {
         let mut value=serde_json::json!({"verifier": self.verifier, "owner": self.owner, "signature": self.signature});
         if let Some(ids)=&self.members { value["members"]=serde_json::json!(ids); }
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postmatch_only_for_solo_auto_rooms() -> Result<()> {
+        let mut grant = Grant::issue(Uuid::new_v4(), "76561197960265730".into(), "test", &[0; 32])?;
+        let postmatch = |grant: &Grant, auto: bool| {
+            let mut cmd = Command::new("unused");
+            cmd.env(POSTMATCH_ENV, "1").env(crate::core::local_profile::RULES_ENV, "private");
+            clear(&mut cmd);
+            if auto { grant.attach_auto_room(&mut cmd); } else { grant.attach(&mut cmd); }
+            let vars = cmd.get_envs().collect::<std::collections::HashMap<_, _>>();
+            assert_eq!(vars[std::ffi::OsStr::new(crate::core::local_profile::RULES_ENV)], None);
+            vars[std::ffi::OsStr::new(POSTMATCH_ENV)] == Some(std::ffi::OsStr::new("1"))
+        };
+        assert!(postmatch(&grant, true));
+        assert!(!postmatch(&grant, false));
+        grant.members = Some(vec![grant.owner.clone(), "76561197960265731".into()]);
+        assert!(!postmatch(&grant, true));
+        Ok(())
     }
 }

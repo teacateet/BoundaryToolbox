@@ -57,6 +57,12 @@ function isBirthLine(line) {
 
 function roomJournal(write) {
   let remaining = 4096;
+  // 配装日志到达上限后仍保留局终证据；只传固定事件名，不传引擎附带的数据。
+  let remainingLifecycle = 32;
+  const settlement = /^\[BRT-POSTMATCH\] (?:owner-confirmed|owner-unavailable|result-not-ready|result-archived|result-archive-unavailable|result-capture-unavailable|archive-invalid-data|archive-http-status=[45]\d\d|native-exit-sent)$/;
+  const lifecycle = (name) => {
+    if (remainingLifecycle > 0) { remainingLifecycle--; write('[SERVER_LIFECYCLE] ' + name); }
+  };
   function append(line) {
     if (remaining > 0) { remaining--; write(line); }
     else if (remaining === 0) { remaining--; write('[Launcher] Room event limit reached.'); }
@@ -65,7 +71,17 @@ function roomJournal(write) {
     if (isBirthLine(line) || (line.length <= 420 && archiveLine.test(line))) return append(line);
     // 原服会在此行附上结束原因，只传递确认过的生命周期事件。
     if (line.startsWith('[SERVER_LIFECYCLE] match_end_detected reason=')) {
-      line = '[SERVER_LIFECYCLE] match_end_detected';
+      lifecycle('match_end_detected');
+      if (line === '[SERVER_LIFECYCLE] match_end_detected reason=process_event_start_showing_match_result') {
+        lifecycle('server_result_phase_started');
+      }
+      return;
+    }
+    const phase = /^\[SERVER_LIFECYCLE\] (match_started|match_end_detected|postmatch_drained|postmatch_timeout|room_end_accepted|room_end_failed)$/.exec(line);
+    if (phase) return lifecycle(phase[1]);
+    if (!/[\r\n\u2028\u2029]/.test(line) && settlement.test(line)) {
+      if (remainingLifecycle > 0) { remainingLifecycle--; write(line); }
+      return;
     }
     const ownerPreorder = line === '[BRT-INVENTORY] owner-preorder-submitted roles=6 slots=36';
     const grappleObservation = line.length < 160 && /^\[BRT-GRAPPLE\] owner=[1-9]\d{0,5} life=[1-9]\d{0,5} slot=[1-9]\d{0,5} ms=\d{1,8} event=(?:baseline|change|followup|slot-end|life-end|limit) hook=[0-3] cool=[01] anchor=[01] permille=(?:-1|1000|\d{1,3})$/.test(line) && !/[\r\n]/.test(line);
