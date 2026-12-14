@@ -61,7 +61,23 @@ function roomJournal(write) {
     if (remaining > 0) { remaining--; write(line); }
     else if (remaining === 0) { remaining--; write('[Launcher] Room event limit reached.'); }
   }
-  return line => {
+  // 对局内只累加枚举事件，不转发自由文本，不挤占开局与结算记录。
+  const moves = new Map();
+  let dashSamples = 0;
+  function flush() {
+    if (moves.size) append('[BRT-MOVE] ' + [...moves].map(([name,n])=>name+'='+n).join(' '));
+    moves.clear();
+  }
+  function record(line) {
+    if (line.startsWith('[BRT-MOVE]')) {
+      const event = /^\[BRT-MOVE\] event=(route_begin|route_wait|route_retry|route_progress|route_arrived|route_expired|route_cancel|route_handoff|route_failed|form_slot|form_follow|runner_on|runner_enter|runner_stuck|run_press|run_retry|run_active|run_speed|run_rejected|hook_request|hook_locked|hook_progress|hook_miss)$/.exec(line);
+      if (event) moves.set(event[1],(moves.get(event[1]) || 0)+1);
+      return;
+    }
+    if (dashSamples < 96 && /^\[BRT-DASH\] stage=[012] ms=\d{1,4} travel=\d{1,5}$/.test(line)) {
+      dashSamples++;
+      return append(line);
+    }
     if (isBirthLine(line) || (line.length <= 420 && archiveLine.test(line))) return append(line);
     // 原服会在此行附上结束原因，只传递确认过的生命周期事件。
     if (line.startsWith('[SERVER_LIFECYCLE] match_end_detected reason=')) {
@@ -72,8 +88,14 @@ function roomJournal(write) {
     if (line.length > 512 || !(grappleObservation || ownerPreorder || /^\[SERVER\] (?:Map loaded: |Mode: |Port: )/.test(line) ||
         line === '[SERVER] Server is now listening.' || /^\[SERVER_LIFECYCLE\] [a-z_]+$/.test(line))) return;
     // 同图重新加载也要交给 BRT，使上一场的开赛状态失效。
+    if (line === '[SERVER_LIFECYCLE] match_end_detected' || line.startsWith('[SERVER] Map loaded: ')) {
+      flush();
+      dashSamples = 0;
+    }
     append(line);
-  };
+  }
+  record.flush = flush;
+  return record;
 }
 
 function gameEnvironment(parent, experimentalClass) {
@@ -119,6 +141,7 @@ function launch(values) {
     createInterface({input: pipe, crlfDelay: Infinity}).on('line', record);
   }
   server.once('close', code => {
+    record.flush();
     write('[Launcher] Server exited.'); fs.closeSync(fd);
     process.exitCode = code === 0 ? 0 : 1;
   });

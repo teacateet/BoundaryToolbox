@@ -1,6 +1,6 @@
 # BRT 玩家指南
 
-**Windows x64 · BRT 19.22.4 · live71a。** 此包适用于 Steam《边境》Build 14530908，包含本地人机的玩法修复。无需下载私密仓库或手动复制 DLL。
+**Windows x64 · BRT 19.22.5 · live71a。** 此包适用于 Steam《边境》Build 14530908，包含本地人机的玩法修复。无需下载私密仓库或手动复制 DLL。
 
 **登舰作战修复**：本版并入 19.20.71 的三项登舰修复——开局不再直接跳结算、开局不再多出一具复制体、局内只有一套 HUD。仍属本机自测阶段，未做实机复核；如遇异常，可在启动游戏前设 `BRT_NAVAL_ROUND_BALANCE=0`、`BRT_NAVAL_SPAWN_SINGLE=0`、`BRT_NAVAL_HUD_ISOLATE=0` 单独关闭，日志在 `Win64\logs\BRT-naval-*.log`。
 
