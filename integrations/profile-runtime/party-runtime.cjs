@@ -127,7 +127,9 @@ function runtime(protobuf,wrap,json,env=process.env,services={}){
     if(e.offline || e.pending.size>=32 || e.pending.has(id)){deny(2);return true;}
     try{
       if(bytes?.length>8192) throw Error();
-      const t=type(routes[op]),body=t.toObject(t.decode(bytes||Buffer.alloc(0)),{defaults:true});
+      // protobufjs 的 BufferReader 会把越过包尾的字符串截短。通用 Reader 会先核对字段长度。
+      const input=new protobuf.Reader(bytes||Buffer.alloc(0));
+      const t=type(routes[op]),body=t.toObject(t.decode(input),{defaults:true});
       e.pending.set(id,{op,body,presence,route:rpc});e.call({op,body,id});
     }catch{e.pending.delete(id);deny(5);}
     return true;

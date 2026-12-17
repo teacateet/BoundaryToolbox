@@ -36,6 +36,23 @@
 
 ## 复验
 
+### 社区 Mock 双向通信
+
+用 Node.js 22 或 24 在仓库根目录运行。准备上方任意一种受支持的来源，脚本会逐一测试已设置的来源，并打印对应的版本名。使用 V0.8.4 压缩包时需要 `tar`。
+
+```powershell
+$env:PROFILE_TEST_RELEASE = 'C:\fixtures\Release.zip'
+node integrations/profile-runtime/verify.cjs --wire
+```
+
+也可以将 `PROFILE_TEST_MAIN` 指向独立 MetaServer 的固定版本目录，或将 `PROFILE_TEST_SOURCE` 指向本机修订版目录。两者默认使用各自的 `node_modules`。依赖单独存放时，分别通过 `PROFILE_TEST_MAIN_MODULES` 和 `PROFILE_TEST_MODULES` 指定依赖目录。脚本沿用启动器的源码和依赖校验。
+
+[测试入口](verify.cjs) 在临时目录按启动器清单准备服务，使用随机回环端口和两个合成账号。只复制代码、协议、定义及依赖，退出时清理副本。[测试客户端](verify-wire.cjs) 独立读写二进制帧，检查两个账号同时使用相同请求编号时的回包、心跳与拆包、连续多帧、地区 ID 和模式列表。一个连接中途断开再登录时，另一个账号应保留自己的状态。
+
+[组队服务](party-runtime.cjs) 对空状态返回业务错误 2，对声明长度超过剩余字节的状态返回解码错误 5。两种情况下，下一次查询都应读回原状态。测试固定了当前 BRT 回包的字段顺序和显式零值。正式版游戏内的界面回调与稳定性需要另行实机验证。
+
+### 本机 PvE 进度和结算
+
 在项目根目录运行以下命令。若要覆盖零售规则和协议编码，分别将 `BRT_TEST_RETAIL_RULES` 指向大厅导出的规则文件，将 `NODE_PATH` 指向含 `protobufjs` 的 MetaServer `node_modules`。缺少规则时会跳过两项零售数据测试。
 
 ```powershell
